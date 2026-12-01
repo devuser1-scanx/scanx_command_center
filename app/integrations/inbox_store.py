@@ -15,10 +15,10 @@ from google.cloud import firestore
 #       lastMessageAt, lastMessage, unreadCount
 #   conversations/{id}/messages/{auto id}
 #       sid, direction, body, from, to, status, createdAt, sentBy, type, meta,
-#       mediaUrl
+#       mediaUrl (first attachment), media ([{url, contentType}], every one)
 #
-# Incoming texts are written by the standalone service's Twilio webhook;
-# Command Center writes what its own users send.
+# Incoming messages are written by Command Center's Twilio webhook
+# (record_inbound), and what its users send by record_outbound.
 
 CONVERSATIONS = "conversations"
 MESSAGES = "messages"
@@ -118,6 +118,60 @@ def record_outbound(
         reference.update(changes, **_CALL)
 
     reference.collection(MESSAGES).add({**message, "createdAt": server_time}, **_CALL)
+
+
+def record_inbound(
+    conversation_id: str,
+    *,
+    message_id: str,
+    patient_phone: str,
+    business_phone: str | None,
+    last_message: str,
+    message: dict[str, Any],
+) -> bool:
+    """Adds a message the patient sent, creating the conversation when it is
+    new, reopening it and counting it as unread. Stored under Twilio's message
+    sid, in one transaction, so a retried webhook changes nothing: returns False
+    when the message was already recorded."""
+    conversation = _conversation(conversation_id)
+    message_ref = conversation.collection(MESSAGES).document(message_id)
+    server_time = firestore.SERVER_TIMESTAMP
+
+    @firestore.transactional
+    def write(transaction: firestore.Transaction) -> bool:
+        if message_ref.get(transaction=transaction, timeout=_CALL["timeout"]).exists:
+            return False
+
+        if conversation.get(transaction=transaction, timeout=_CALL["timeout"]).exists:
+            transaction.update(
+                conversation,
+                {
+                    "status": "open",
+                    "lastMessageAt": server_time,
+                    "lastMessage": last_message,
+                    "unreadCount": firestore.Increment(1),
+                },
+            )
+        else:
+            transaction.set(
+                conversation,
+                {
+                    "patientPhone": patient_phone,
+                    "businessPhone": business_phone,
+                    "status": "open",
+                    "assignedTo": None,
+                    "createdAt": server_time,
+                    "lastMessageAt": server_time,
+                    "lastMessage": last_message,
+                    "unreadCount": 1,
+                },
+            )
+
+        transaction.set(message_ref, {**message, "createdAt": server_time})
+
+        return True
+
+    return write(_client().transaction())
 
 
 def delete_conversation(conversation_id: str) -> None:

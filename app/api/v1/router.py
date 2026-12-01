@@ -13,6 +13,7 @@ from app.api.v1.routes import (
     fax_portal_webhooks,
     health,
     inbox,
+    inbox_twilio_webhooks,
     patients,
     reports,
     roles,
@@ -111,6 +112,11 @@ api_router.include_router(
 
 api_router.include_router(
     inbox.router,
+    tags=["inbox"],
+)
+
+api_router.include_router(
+    inbox_twilio_webhooks.router,
     tags=["inbox"],
 )
 

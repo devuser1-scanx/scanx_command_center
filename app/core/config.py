@@ -176,6 +176,10 @@ class Settings(BaseSettings):
     gchat_webhook_arlington: str | None = None
     gchat_webhook_fallback: str | None = None
 
+    # Patient Inbox: the space alerted when a patient messages us ("New Patient
+    # Message In Inbox"). Unset: incoming messages are still saved, no alert.
+    gchat_webhook_inbox: str | None = None
+
     # Google Chat card buttons.
     #
     # n8n webhooks behind "Admit patient" / "Ask to wait".
