@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -59,6 +60,8 @@ from app.services.fax_portal_referrals import (
 
 R = CCFpReferralBoard
 
+_BOOKING_LINK = re.compile(r"\S*/fax-portal/book/\S+")
+
 BUSINESS_TZ = ZoneInfo("America/Chicago")
 
 # The hours texts may go out (clinic time; the usual TCPA quiet hours). Not
@@ -97,6 +100,12 @@ class CallAlreadyRecordedError(ReferralError):
 # ---------------------------------------------------------------------
 # Time helpers
 # ---------------------------------------------------------------------
+
+
+def _hide_links(body: str) -> str:
+    """A patient's personal booking link is a key to their form: never shown to
+    staff, including in messages logged before it was left out."""
+    return _BOOKING_LINK.sub("[personal link sent]", body)
 
 
 def text_window_open(now: datetime | None = None) -> bool:
@@ -326,7 +335,14 @@ def get_case(db: Session, referral_id: int) -> CaseDetailResponse:
             .where(
                 CCFpActivityLog.referral_id == card.id,
                 CCFpActivityLog.action.in_(
-                    ["edit_field", "reassign", "do_not_call", "fax_back", "prefill_link_opened"]
+                    [
+                        "edit_field",
+                        "reassign",
+                        "do_not_call",
+                        "fax_back",
+                        "prefill_consent_yes",
+                        "prefill_consent_no",
+                    ]
                 ),
             )
             .order_by(CCFpActivityLog.occurred_at.asc(), CCFpActivityLog.id.asc())
@@ -386,7 +402,7 @@ def get_case(db: Session, referral_id: int) -> CaseDetailResponse:
             id=m.id,
             direction=m.direction,  # type: ignore[arg-type]
             channel=m.channel,  # type: ignore[arg-type]
-            body=m.body,
+            body=_hide_links(m.body),
             status=m.status,
             status_at=m.status_at,
             created_at=m.created_at,
@@ -552,7 +568,8 @@ def _timeline(
             )
 
     for m in messages:
-        snippet = m.body if len(m.body) <= 140 else m.body[:137] + "..."
+        text = _hide_links(m.body)
+        snippet = text if len(text) <= 140 else text[:137] + "..."
         events.append(
             TimelineEvent(
                 at=m.created_at,
@@ -593,13 +610,18 @@ def _timeline(
                     actor=person(e.user_id),
                 )
             )
-        elif e.action == "prefill_link_opened":
+        elif e.action in ("prefill_consent_yes", "prefill_consent_no"):
+            agreed = e.action == "prefill_consent_yes"
             events.append(
                 TimelineEvent(
                     at=e.occurred_at,
                     kind="system",
-                    title="Patient opened the booking link",
-                    detail="The Acuity booking page opened with their details filled in",
+                    title=("Patient agreed to prefill" if agreed else "Patient declined prefill"),
+                    detail=(
+                        "The booking page opened with their details filled in"
+                        if agreed
+                        else "The booking page opened blank"
+                    ),
                 )
             )
         elif e.action == "fax_back":

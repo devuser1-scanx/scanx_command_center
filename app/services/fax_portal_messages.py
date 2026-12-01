@@ -209,13 +209,15 @@ def send_message(
     user_agent: str | None = None,
     content_sid: str | None = None,
     content_variables: dict[str, str] | None = None,
+    log_body: str | None = None,
 ) -> SendMessageResponse:
     """Texts the patient (RCS through the Twilio Messaging Service, falling
     back to SMS) and records it in cc_fp_message_log.
 
     With `content_sid` the message goes as that Twilio Content Template (an RCS
     card) filled with `content_variables`; `body` is then the plain-text
-    version, kept in the log.
+    version. `log_body` is kept in the log instead of what was sent (used to
+    leave a personal link out of it).
 
     Refused when the referral is closed or not released yet, the number is on
     the do-not-call list or opted out, or it is outside the sending hours. The
@@ -251,7 +253,7 @@ def send_message(
         user_id=user.id,
         template_code=template_code,
         to_number=phone,
-        body=text,
+        body=log_body or text,
         status="queued",
     )
     db.add(message)

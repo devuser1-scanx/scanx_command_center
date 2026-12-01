@@ -8,18 +8,25 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 from fax_portal_helpers import add_clinic_and_exam, auth_headers, make_card, make_user
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.integrations import signed_urls
 from app.integrations.twilio_client import TwilioSendResult
-from app.models.fax_portal import CCFpActivityLog, CCFpAcuityAppointmentType, CCFpMessageLog
+from app.models.fax_portal import (
+    CCFpActivityLog,
+    CCFpAcuityAppointmentType,
+    CCFpMessageLog,
+    CCFpReferralExam,
+)
 from app.services import fax_portal_booking, fax_portal_case, fax_portal_messages
 from app.services import fax_portal_prefill_link as prefill
 
 PHONE = "+12145550187"
 BASE = "https://api.example.test"
 SCHEDULING_URL = "https://app.acuityscheduling.com/schedule.php?owner=1&appointmentType=9"
+ACUITY_PAGE = "https://app.acuityscheduling.com/schedule.php"
 
 
 @pytest.fixture
@@ -35,7 +42,10 @@ def setup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fax_portal_booking, "list_forms", lambda: [])
     monkeypatch.setattr(fax_portal_booking, "_forms_cache", None)
     monkeypatch.setattr(settings, "public_api_base_url", BASE)
-    monkeypatch.setattr(settings, "twilio_prefill_link_content_sid", None)
+    # No card template unless a test asks for one, whatever the local setup has.
+    monkeypatch.setattr(settings, "twilio_rcs_card_content_sid", None)
+    for key in ("fibroscan", "thyroid", "abdominal", "transvaginal"):
+        monkeypatch.setattr(settings, f"twilio_rcs_card_content_sid_{key}", None)
 
 
 class FakeTwilio:
@@ -74,39 +84,61 @@ class FakeContent:
 def content(monkeypatch: pytest.MonkeyPatch) -> FakeContent:
     fake = FakeContent()
     monkeypatch.setattr(fax_portal_messages, "send_content_message", fake)
-    monkeypatch.setattr(settings, "twilio_prefill_link_content_sid", "HX" + "a" * 32)
+    monkeypatch.setattr(settings, "twilio_rcs_card_content_sid", "HX" + "a" * 32)
+    monkeypatch.setattr(
+        signed_urls, "get_signed_media_url", lambda path: f"https://images.test/{path}"
+    )
 
     return fake
 
 
-def ready_card(db: Session, **kwargs: Any):
+def ready_card(db: Session, *, exam: str | None = None, **kwargs: Any):
     kwargs.setdefault("status", "ready_for_contact")
     kwargs.setdefault("first_name", "Maria")
     kwargs.setdefault("last_name", "Lopez")
+    kwargs.setdefault("gender", "Female")
     kwargs.setdefault("email", "maria@example.com")
     kwargs.setdefault("phone", "(214) 555-0187")
     kwargs.setdefault("phone_e164", PHONE)
     card = make_card(db, **kwargs)
     add_clinic_and_exam(db, card)
     db.execute(CCFpAcuityAppointmentType.__table__.update().values(scheduling_url=SCHEDULING_URL))
+
+    if exam is not None:
+        db.execute(
+            update(CCFpReferralExam)
+            .where(CCFpReferralExam.referral_id == card.id)
+            .values(appointment_type=exam)
+        )
+
     db.commit()
 
     return card
 
 
-def draft(client: TestClient, user: Any, card: Any) -> dict[str, Any]:
+def draft(client: TestClient, user: Any, card: Any, **params: str) -> dict[str, Any]:
     response = client.get(
-        f"/fax-portal/referrals/{card.id}/prefill-link", headers=auth_headers(client, user)
+        f"/fax-portal/referrals/{card.id}/prefill-link",
+        params=params,
+        headers=auth_headers(client, user),
     )
     assert response.status_code == 200, response.text
 
     return response.json()
 
 
-def send(client: TestClient, user: Any, card: Any):
+def send(client: TestClient, user: Any, card: Any, **body: str):
     return client.post(
-        f"/fax-portal/referrals/{card.id}/prefill-link", headers=auth_headers(client, user)
+        f"/fax-portal/referrals/{card.id}/prefill-link",
+        json=body or None,
+        headers=auth_headers(client, user),
     )
+
+
+def case(client: TestClient, user: Any, card: Any) -> dict[str, Any]:
+    return client.get(
+        f"/fax-portal/referrals/{card.id}/case", headers=auth_headers(client, user)
+    ).json()
 
 
 # ---------------------------------------------------------------------
@@ -114,19 +146,20 @@ def send(client: TestClient, user: Any, card: Any):
 # ---------------------------------------------------------------------
 
 
-def test_the_draft_shows_the_text_without_a_real_link(
+def test_the_draft_shows_the_text_without_a_real_link_or_the_physician(
     client: TestClient, db_session: Session, staff: Any
 ) -> None:
     card = ready_card(db_session, physician_name="Dr. Whitaker")
 
     result = draft(client, staff, card)
 
-    assert result["blocked_reason"] is None
-    assert "Hi Maria," in result["message"] and "Dr. Whitaker" in result["message"]
+    assert result["blocked_reason"] is None and result["as_card"] is False
+    assert "Hi Maria," in result["message"] and "Whitaker" not in result["message"]
     assert "[personal link]" in result["message"] and BASE not in result["message"]
+    assert "expires in 7 days" in result["message"]
 
 
-def test_sending_texts_the_patient_a_link_that_holds_no_personal_details(
+def test_sending_texts_the_link_but_never_keeps_or_shows_it(
     client: TestClient, db_session: Session, staff: Any, twilio: FakeTwilio
 ) -> None:
     card = ready_card(db_session)
@@ -141,10 +174,153 @@ def test_sending_texts_the_patient_a_link_that_holds_no_personal_details(
     for private in ("Lopez", "maria@example.com", "2145550187"):
         assert private not in call["body"].split("book/")[1]
 
-    logged = db_session.scalars(select(CCFpMessageLog)).all()
-    assert len(logged) == 1 and logged[0].referral_id == card.id
+    logged = db_session.scalars(select(CCFpMessageLog)).one()
+    assert "[personal link sent]" in logged.body and "/fax-portal/book/" not in logged.body
+    assert "/fax-portal/book/" not in str(case(client, staff, card))
     actions = db_session.scalars(select(CCFpActivityLog.action)).all()
     assert "send_prefill_link" in actions
+
+
+def test_links_logged_earlier_are_hidden_on_the_case(
+    client: TestClient, db_session: Session, staff: Any
+) -> None:
+    card = ready_card(db_session)
+    db_session.add(
+        CCFpMessageLog(
+            referral_id=card.id,
+            direction="outbound",
+            channel="sms",
+            to_number=PHONE,
+            body=f"Book here: {BASE}/fax-portal/book/abc.def.ghi Thanks.",
+            status="sent",
+        )
+    )
+    db_session.commit()
+
+    detail = case(client, staff, card)
+
+    assert detail["messages"][0]["body"] == "Book here: [personal link sent] Thanks."
+    assert "abc.def.ghi" not in str(detail)
+
+
+def test_the_link_goes_as_the_inbox_rcs_card_with_the_physician(
+    client: TestClient, db_session: Session, staff: Any, twilio: FakeTwilio, content: FakeContent
+) -> None:
+    card = ready_card(db_session, exam="Abdominal Ultrasound", physician_name="Dr. Whitaker")
+
+    preview = draft(client, staff, card)
+    assert preview["as_card"] is True and preview["blocked_reason"] is None
+    assert (preview["title"], preview["exam_key"]) == ("Ms.", "abdominal")
+    assert preview["doctor_name"] == "Dr. Whitaker"
+    for line in (
+        "Book Your Abdominal Exam",
+        "Patient: Ms. Maria Lopez",
+        "Examination Ordered: Abdominal",
+        "Ordering Doctor: Dr. Whitaker",
+        "[Click here to book now]",
+    ):
+        assert line in preview["message"]
+
+    response = send(client, staff, card)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["channel"] == "rcs"
+    assert twilio.calls == []
+    [call] = content.calls
+    assert call["to"] == PHONE and call["content_sid"] == "HX" + "a" * 32
+    variables = call["content_variables"]
+    # The Inbox card's six values, in its order.
+    assert variables["1"] == "Ms." and variables["2"] == "Maria Lopez"
+    assert variables["3"] == "Dr. Whitaker"
+    assert variables["4"] == "https://images.test/sales/abdominal.jpg"
+    assert variables["5"].startswith(f"{BASE}/fax-portal/book/")
+    assert variables["6"] == "Abdominal"
+    logged = db_session.scalars(select(CCFpMessageLog)).one()
+    assert "[personal link sent]" in logged.body and "/fax-portal/book/" not in logged.body
+
+
+def test_an_exam_with_its_own_inbox_template_uses_it(
+    client: TestClient,
+    db_session: Session,
+    staff: Any,
+    content: FakeContent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "twilio_rcs_card_content_sid_thyroid", "HX" + "b" * 32)
+    card = ready_card(db_session, exam="Thyroid Ultrasound", physician_name="Whitaker")
+
+    assert send(client, staff, card).status_code == 200
+    [call] = content.calls
+    assert call["content_sid"] == "HX" + "b" * 32
+    # "Dr." is added when the referral does not have it.
+    assert call["content_variables"]["3"] == "Dr. Whitaker"
+
+
+@pytest.mark.parametrize(
+    ("exam", "key"),
+    [
+        ("FibroScan / Liver Elastography", "fibroscan"),
+        ("Liver Ultrasound", "liver"),
+        ("Transabdominal Pelvic Ultrasound", "transabdominal"),
+        ("Something Else", None),
+    ],
+)
+def test_the_exam_picture_follows_the_exam_name(
+    client: TestClient,
+    db_session: Session,
+    staff: Any,
+    content: FakeContent,
+    exam: str,
+    key: str | None,
+) -> None:
+    card = ready_card(db_session, exam=exam)
+
+    assert draft(client, staff, card)["exam_key"] == key
+
+
+def test_the_card_needs_a_title_exam_and_doctor_the_agent_can_fill_in(
+    client: TestClient, db_session: Session, staff: Any, content: FakeContent
+) -> None:
+    card = ready_card(db_session, gender=None, physician_name=None)
+    full = {"title": "Mr.", "exam_key": "thyroid", "doctor_name": "Dr. Osei"}
+
+    assert "Mr. or Ms." in draft(client, staff, card)["blocked_reason"]
+    assert "exam" in draft(client, staff, card, title="Mr.")["blocked_reason"]
+    assert "doctor" in draft(client, staff, card, title="Mr.", exam_key="thyroid")["blocked_reason"]
+    assert send(client, staff, card).status_code == 422
+    assert content.calls == []
+
+    assert draft(client, staff, card, **full)["blocked_reason"] is None
+    assert send(client, staff, card, **full).status_code == 200
+    variables = content.calls[0]["content_variables"]
+    assert (variables["1"], variables["3"], variables["6"]) == ("Mr.", "Dr. Osei", "Thyroid")
+
+
+def test_a_doctor_name_cleared_by_the_agent_is_not_put_back(
+    client: TestClient, db_session: Session, staff: Any, content: FakeContent
+) -> None:
+    card = ready_card(db_session, exam="Thyroid Ultrasound", physician_name="Dr. Whitaker")
+
+    preview = draft(client, staff, card, doctor_name="")
+
+    assert preview["doctor_name"] == "" and "doctor" in preview["blocked_reason"]
+
+
+def test_nothing_is_sent_if_the_picture_cannot_be_loaded(
+    client: TestClient,
+    db_session: Session,
+    staff: Any,
+    content: FakeContent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(path: str) -> str:
+        raise signed_urls.SignedUrlError("down")
+
+    monkeypatch.setattr(signed_urls, "get_signed_media_url", broken)
+    card = ready_card(db_session, exam="Thyroid Ultrasound")
+
+    assert send(client, staff, card).status_code == 502
+    assert content.calls == []
 
 
 @pytest.mark.parametrize(
@@ -168,7 +344,7 @@ def test_it_cannot_be_sent_for_cards_in_review_or_closed(
     assert twilio.calls == []
 
 
-def test_it_needs_the_public_address_an_exam_and_a_deliverable_number(
+def test_it_needs_the_public_address_and_a_deliverable_number(
     client: TestClient,
     db_session: Session,
     staff: Any,
@@ -206,42 +382,86 @@ def open_link(client: TestClient, token: str):
     return client.get(f"/fax-portal/book/{token}", follow_redirects=False)
 
 
-def test_the_link_redirects_to_acuity_with_the_details_filled_in(
-    client: TestClient, db_session: Session
-) -> None:
+def answer(client: TestClient, token: str, consent: str):
+    return client.post(
+        f"/fax-portal/book/{token}", data={"consent": consent}, follow_redirects=False
+    )
+
+
+def consents(db: Session) -> list[str]:
+    return list(
+        db.scalars(
+            select(CCFpActivityLog.action).where(CCFpActivityLog.action.like("prefill_consent_%"))
+        )
+    )
+
+
+def test_opening_the_link_only_asks_for_consent(client: TestClient, db_session: Session) -> None:
     card = ready_card(db_session)
 
     response = open_link(client, prefill.make_token(card.id))
 
-    assert response.status_code == 302
+    assert response.status_code == 200 and "location" not in response.headers
+    assert "Fill in your booking form for you?" in response.text
+    assert "Yes, fill it in" in response.text and "fill it in myself" in response.text
+    assert "expires in 7 days" in response.text
+    # Nothing about the patient on a page anyone with the link can open.
+    for private in ("Maria", "Lopez", "maria@example.com", "2145550187"):
+        assert private not in response.text
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["referrer-policy"] == "no-referrer"
+    # The page's own styles are allowed through the API's security headers.
+    assert "style-src 'unsafe-inline'" in response.headers["content-security-policy"]
+    assert consents(db_session) == []
+
+
+def test_yes_opens_acuity_with_the_details_filled_in(
+    client: TestClient, db_session: Session, staff: Any
+) -> None:
+    card = ready_card(db_session)
+
+    response = answer(client, prefill.make_token(card.id), "yes")
+
+    assert response.status_code == 303
+    assert response.headers["referrer-policy"] == "no-referrer"
     target = urlsplit(response.headers["location"])
-    assert f"{target.scheme}://{target.netloc}{target.path}" == (
-        "https://app.acuityscheduling.com/schedule.php"
-    )
+    assert f"{target.scheme}://{target.netloc}{target.path}" == ACUITY_PAGE
     query = parse_qs(target.query)
     assert query["firstName"] == ["Maria"] and query["lastName"] == ["Lopez"]
     assert query["email"] == ["maria@example.com"] and query["appointmentType"] == ["9"]
     assert query["calendarID"] == [str(card.acuity_calendar_id)]
-
-    opened = db_session.scalars(
-        select(CCFpActivityLog).where(CCFpActivityLog.action == "prefill_link_opened")
-    ).one()
-    assert opened.referral_id == card.id and opened.user_id is None
+    assert consents(db_session) == ["prefill_consent_yes"]
+    titles = [event["title"] for event in case(client, staff, card)["timeline"]]
+    assert "Patient agreed to prefill" in titles
 
 
-def test_the_link_shows_on_the_case_timeline_once_opened(
+def test_no_opens_acuity_with_only_the_exam_and_clinic(
     client: TestClient, db_session: Session, staff: Any
 ) -> None:
     card = ready_card(db_session)
-    open_link(client, prefill.make_token(card.id))
 
-    timeline = client.get(
-        f"/fax-portal/referrals/{card.id}/case", headers=auth_headers(client, staff)
-    ).json()["timeline"]
+    response = answer(client, prefill.make_token(card.id), "no")
 
-    assert any(event["title"] == "Patient opened the booking link" for event in timeline)
+    assert response.status_code == 303
+    target = urlsplit(response.headers["location"])
+    assert f"{target.scheme}://{target.netloc}{target.path}" == ACUITY_PAGE
+    assert parse_qs(target.query) == {
+        "owner": ["1"],
+        "appointmentType": ["9"],
+        "calendarID": [str(card.acuity_calendar_id)],
+    }
+    assert consents(db_session) == ["prefill_consent_no"]
+    titles = [event["title"] for event in case(client, staff, card)["timeline"]]
+    assert "Patient declined prefill" in titles
+
+
+def test_anything_but_yes_or_no_asks_again(client: TestClient, db_session: Session) -> None:
+    card = ready_card(db_session)
+
+    response = answer(client, prefill.make_token(card.id), "maybe")
+
+    assert response.status_code == 200 and "location" not in response.headers
+    assert consents(db_session) == []
 
 
 @pytest.mark.parametrize(
@@ -249,18 +469,16 @@ def test_the_link_shows_on_the_case_timeline_once_opened(
     ["not-a-token", jwt.encode({"r": 1}, "x" * 40, algorithm="HS256")],
 )
 def test_a_made_up_or_forged_link_is_refused(client: TestClient, bad: str) -> None:
-    response = open_link(client, bad)
-
-    assert response.status_code == 410 and "not valid" in response.text
+    for response in (open_link(client, bad), answer(client, bad, "yes")):
+        assert response.status_code == 410 and "not valid" in response.text
 
 
 def test_an_expired_link_is_refused(client: TestClient, db_session: Session) -> None:
     card = ready_card(db_session)
     old = prefill.make_token(card.id, now=datetime.now(UTC) - timedelta(days=8))
 
-    response = open_link(client, old)
-
-    assert response.status_code == 410 and "expired" in response.text
+    for response in (open_link(client, old), answer(client, old, "yes")):
+        assert response.status_code == 410 and "expired" in response.text
 
 
 def test_a_login_token_cannot_be_used_as_a_booking_link(
@@ -281,41 +499,8 @@ def test_the_link_stops_working_once_the_referral_is_closed(
     client: TestClient, db_session: Session, status: str
 ) -> None:
     card = ready_card(db_session, status=status)
+    token = prefill.make_token(card.id)
 
-    response = open_link(client, prefill.make_token(card.id))
-
-    assert response.status_code == 410 and "already complete" in response.text
-
-
-def test_the_plain_text_says_when_the_link_expires(
-    client: TestClient, db_session: Session, staff: Any
-) -> None:
-    card = ready_card(db_session)
-
-    message = draft(client, staff, card)["message"]
-
-    assert "expires in 7 days" in message and "Please don't share" in message
-
-
-def test_with_a_card_template_the_link_goes_as_an_rcs_card(
-    client: TestClient, db_session: Session, staff: Any, twilio: FakeTwilio, content: FakeContent
-) -> None:
-    card = ready_card(db_session)
-
-    preview = draft(client, staff, card)
-    assert preview["as_card"] is True
-    assert "[Book Appointment]" in preview["message"] and "expires in 7 days" in preview["message"]
-
-    response = send(client, staff, card)
-
-    assert response.status_code == 200, response.text
-    assert response.json()["channel"] == "rcs"
-    assert twilio.calls == []
-    [call] = content.calls
-    assert call["to"] == PHONE and call["content_sid"] == "HX" + "a" * 32
-    variables = call["content_variables"]
-    assert variables["1"] == "Maria" and variables["2"]
-    assert variables["3"].startswith(f"{BASE}/fax-portal/book/")
-    # The log holds the plain-text version.
-    logged = db_session.scalars(select(CCFpMessageLog)).one()
-    assert "expires in 7 days" in logged.body
+    for response in (open_link(client, token), answer(client, token, "yes")):
+        assert response.status_code == 410 and "already complete" in response.text
+    assert consents(db_session) == []

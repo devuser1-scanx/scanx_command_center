@@ -196,6 +196,25 @@ def build_booking_link(
     return prefill_booking_url(base, card, intake), None
 
 
+def build_blank_booking_link(db: Session, card: R) -> tuple[str | None, str | None]:
+    """The same scheduling page with nothing about the patient filled in: only
+    the exam and the clinic. For a patient who did not agree to prefill."""
+    link, blocked = build_booking_link(db, card)
+
+    if link is None:
+        return None, blocked
+
+    parts = urlsplit(link)
+    personal = {"firstName", "lastName", "phone", "email"}
+    params = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key not in personal and not key.startswith("field:")
+    ]
+
+    return urlunsplit(parts._replace(query=urlencode(params))), None
+
+
 def _phone_for_acuity(card: R) -> str | None:
     """US numbers as (214) 555-0187, the form Acuity's phone box reads; stored
     numbers are +1XXXXXXXXXX."""

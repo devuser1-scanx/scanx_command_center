@@ -10,6 +10,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.integrations.google_chat_client import (
+    ImageInvoiceSentCardData,
+    send_image_invoice_sent_card,
+)
 from app.integrations.stripe_client import (
     StripeApiError,
     add_invoice_item,
@@ -23,6 +27,7 @@ from app.integrations.stripe_client import (
 )
 from app.models.auth import CCUser
 from app.models.image_invoices import CCImageInvoice
+from app.models.production import Appointment
 from app.repositories.image_invoices import (
     create_image_invoice,
     expire_stale_pending_image_invoices,
@@ -30,7 +35,7 @@ from app.repositories.image_invoices import (
     get_image_invoice_by_stripe_invoice_id,
     get_latest_image_invoice,
 )
-from app.repositories.patients import get_appointment_by_appointment_id
+from app.repositories.patients import get_appointment_by_appointment_id, get_clinic
 from app.schemas.image_invoices import ImageInvoiceResponse
 from app.services.audit import record_user_activity
 from app.services.dashboard import build_patient_name
@@ -270,7 +275,55 @@ def send_image_invoice(
 
     db.commit()
 
+    _notify_invoice_sent_best_effort(prod_db, appointment=appointment, row=row, actor=actor)
+
     return ImageInvoiceResponse.model_validate(row)
+
+
+def _notify_invoice_sent_best_effort(
+    prod_db: Session,
+    *,
+    appointment: Appointment,
+    row: CCImageInvoice,
+    actor: CCUser,
+) -> None:
+    """Tells the Google Chat space that an invoice went out.
+
+    Never raises: the invoice is already with the patient, so a Chat problem
+    must not be reported to staff as a failed send.
+    """
+    if not settings.gchat_webhook_image_invoice_sent:
+        logger.warning("GCHAT_WEBHOOK_IMAGE_INVOICE_SENT is not set; no Google Chat alert sent.")
+        return
+
+    try:
+        clinic = get_clinic(prod_db, appointment.clinic_id) if appointment.clinic_id else None
+        sent_at = row.sent_at or datetime.now(UTC)
+
+        send_image_invoice_sent_card(
+            ImageInvoiceSentCardData(
+                clinic_timezone=clinic.timezone if clinic else None,
+                clinic_name=clinic.name if clinic else None,
+                last_name=appointment.last_name,
+                first_name=appointment.first_name,
+                appointment_id=appointment.appointment_id,
+                exam_type=appointment.appointment_type or appointment.category,
+                appointment_datetime=appointment.appointment_datetime,
+                phone=appointment.phone,
+                email=row.customer_email,
+                amount_cents=row.amount_cents,
+                currency=row.currency,
+                sent_at=sent_at,
+                due_at=sent_at + timedelta(days=settings.stripe_image_invoice_days_until_due),
+                sent_by=f"{actor.first_name} {actor.last_name}".strip(),
+                invoice_url=row.hosted_invoice_url,
+            )
+        )
+    except Exception:
+        logger.exception(
+            "Image invoice sent but Google Chat notification failed (appointment_id=%s)",
+            appointment.appointment_id,
+        )
 
 
 def get_image_invoice_status(

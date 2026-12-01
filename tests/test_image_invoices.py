@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from app.integrations import stripe_client
+from app.integrations import google_chat_client, stripe_client
 from app.integrations.stripe_client import StripeApiError, StripeSignatureError
 from app.services import image_invoices as svc
 
@@ -138,6 +138,11 @@ def send_path(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(svc, "create_image_invoice", lambda db, **k: state["row"])
     monkeypatch.setattr(svc, "build_patient_name", lambda appointment: "Jane Doe")
     monkeypatch.setattr(svc, "record_user_activity", lambda db, **k: state["audit"].append(k))
+    # A developer's .env may hold a real webhook: tests must never post to it.
+    monkeypatch.setattr(settings, "gchat_webhook_image_invoice_sent", "https://chat.test/hook")
+    monkeypatch.setattr(svc, "get_clinic", lambda db, _id: None)
+    state["cards"] = []
+    monkeypatch.setattr(svc, "send_image_invoice_sent_card", state["cards"].append)
 
     return state
 
@@ -349,6 +354,82 @@ def test_stripe_error_creating_customer_leaves_nothing_to_clean_up(
     assert "delete_draft_invoice" not in stripe.names
     assert "void_invoice" not in stripe.names
     assert send_path["row"].status == "failed"
+
+
+# --- Google Chat alert -----------------------------------------------------
+
+
+def _full_appointment() -> SimpleNamespace:
+    return SimpleNamespace(
+        appointment_id="APPT-1",
+        email="patient@example.com",
+        clinic_id=3,
+        first_name="Jane",
+        last_name="Doe",
+        phone="+15557654321",
+        appointment_type="Abdominal Ultrasound",
+        category=None,
+        appointment_datetime=datetime(2026, 12, 1, 9, 30),
+    )
+
+
+@pytest.mark.usefixtures("configured")
+def test_successful_send_posts_one_chat_card(stripe: FakeStripe, send_path: dict[str, Any]) -> None:
+    send_path["appointment"] = _full_appointment()
+
+    svc.send_image_invoice(
+        FakeSession(),  # type: ignore[arg-type]
+        FakeSession(),  # type: ignore[arg-type]
+        appointment_id="APPT-1",
+        actor=SimpleNamespace(id=5, first_name="Sam", last_name="Staff"),  # type: ignore[arg-type]
+        ip_address=None,
+        user_agent=None,
+    )
+
+    [card] = send_path["cards"]
+    assert card.appointment_id == "APPT-1"
+    assert card.amount_cents == 4500
+    assert card.sent_by == "Sam Staff"
+    assert card.invoice_url == "https://invoice.stripe.test/i/123"
+    assert (card.due_at - card.sent_at).days == settings.stripe_image_invoice_days_until_due
+
+    body = json.dumps(google_chat_client._build_image_invoice_card(card))
+    assert "$45.00 USD" in body
+    assert "View invoice" in body
+    assert "12/01/2026 9:30 AM" in body
+
+
+@pytest.mark.usefixtures("configured")
+def test_failed_send_posts_no_chat_card(stripe: FakeStripe, send_path: dict[str, Any]) -> None:
+    stripe.fail_at = "send_invoice"
+
+    with pytest.raises(HTTPException):
+        _send()
+
+    assert send_path["cards"] == []
+
+
+@pytest.mark.usefixtures("configured")
+def test_chat_failure_does_not_fail_the_send(
+    monkeypatch: pytest.MonkeyPatch, stripe: FakeStripe, send_path: dict[str, Any]
+) -> None:
+    def boom(card: Any) -> None:
+        raise google_chat_client.GoogleChatApiError("down")
+
+    send_path["appointment"] = _full_appointment()
+    monkeypatch.setattr(svc, "send_image_invoice_sent_card", boom)
+
+    assert _send().status == "sent"
+
+
+@pytest.mark.usefixtures("configured")
+def test_unset_chat_webhook_sends_the_invoice_without_an_alert(
+    monkeypatch: pytest.MonkeyPatch, stripe: FakeStripe, send_path: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(settings, "gchat_webhook_image_invoice_sent", None)
+
+    assert _send().status == "sent"
+    assert send_path["cards"] == []
 
 
 # --- webhook events --------------------------------------------------------

@@ -27,6 +27,7 @@ from app.schemas.fax_portal import (
     IntakeUpdateResponse,
     MessageTemplateResponse,
     PrefillLinkDraftResponse,
+    PrefillLinkRequest,
     ReferralSearchItem,
     SendMessageRequest,
     SendMessageResponse,
@@ -429,13 +430,22 @@ def booking_info_route(
 @router.get("/referrals/{referral_id}/prefill-link", response_model=PrefillLinkDraftResponse)
 def prefill_link_draft_route(
     referral_id: int,
+    title: str | None = Query(default=None, max_length=10),
+    exam_key: str | None = Query(default=None, max_length=50),
+    doctor_name: str | None = Query(default=None, max_length=100),
     db: Session = Depends(get_db),
     current_user: CCUser = Depends(require_fax_portal_access),
 ) -> PrefillLinkDraftResponse:
     """The text the patient would get with their personal booking link, and why
     it cannot be sent yet (if so)."""
     try:
-        return fax_portal_prefill_link.build_draft(db, referral_id)
+        return fax_portal_prefill_link.build_draft(
+            db,
+            referral_id,
+            title=title,
+            exam_key=exam_key,
+            doctor_name=doctor_name,
+        )
     except ReferralError as error:
         _raise(db, error)
         raise
@@ -445,6 +455,7 @@ def prefill_link_draft_route(
 def send_prefill_link_route(
     referral_id: int,
     request: Request,
+    payload: PrefillLinkRequest | None = None,
     db: Session = Depends(get_db),
     current_user: CCUser = Depends(require_fax_portal_access),
 ) -> SendMessageResponse:
@@ -455,6 +466,9 @@ def send_prefill_link_route(
             db,
             referral_id,
             user=current_user,
+            title=payload.title if payload else None,
+            exam_key=payload.exam_key if payload else None,
+            doctor_name=payload.doctor_name if payload else None,
             ip_address=request_ip(request),
             user_agent=request.headers.get("user-agent"),
         )

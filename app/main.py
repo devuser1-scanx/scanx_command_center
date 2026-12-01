@@ -26,11 +26,19 @@ async def add_security_headers(
 
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
 
+    # The patient's booking-link pages are the only HTML this API serves: they
+    # set their own policy (inline styles, no Referer), which is kept.
+    own_policy = request.url.path.startswith("/fax-portal/book/")
+    headers = {"Referrer-Policy": "strict-origin-when-cross-origin"}
+
     if request.url.path not in _DOCS_PATHS:
-        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+        headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+
+    for name, value in headers.items():
+        if not own_policy or name not in response.headers:
+            response.headers[name] = value
 
     return response
 

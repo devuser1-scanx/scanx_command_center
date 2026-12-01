@@ -368,6 +368,160 @@ def _build_card(
     }
 
 
+@dataclass(frozen=True)
+class ImageInvoiceSentCardData:
+    clinic_timezone: str | None
+    clinic_name: str | None
+
+    last_name: str | None
+    first_name: str | None
+    appointment_id: str
+
+    exam_type: str | None
+    appointment_datetime: datetime | None
+
+    phone: str | None
+    email: str
+
+    amount_cents: int
+    currency: str
+
+    sent_at: datetime
+    due_at: datetime
+    sent_by: str | None
+
+    invoice_url: str | None
+
+
+def _format_local_date(
+    value: datetime,
+    timezone_name: str | None,
+    *,
+    naive_is_utc: bool,
+) -> str:
+    timezone = ZoneInfo(timezone_name or "America/Chicago")
+
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC if naive_is_utc else timezone)
+
+    return value.astimezone(timezone).strftime("%m/%d/%Y")
+
+
+def _build_image_invoice_card(
+    data: ImageInvoiceSentCardData,
+) -> dict:
+    if data.appointment_datetime is None:
+        appointment_display = "N/A"
+    else:
+        appointment_display = " ".join(
+            (
+                _format_local_date(
+                    data.appointment_datetime, data.clinic_timezone, naive_is_utc=False
+                ),
+                _format_local_time(
+                    data.appointment_datetime, data.clinic_timezone, naive_is_utc=False
+                ),
+            )
+        )
+
+    sent_display = " ".join(
+        (
+            _format_local_date(data.sent_at, data.clinic_timezone, naive_is_utc=True),
+            _format_local_time(data.sent_at, data.clinic_timezone, naive_is_utc=True),
+        )
+    )
+
+    rows = (
+        ("Last Name", _display(data.last_name)),
+        ("First Name", _display(data.first_name)),
+        ("Patient / Appointment ID", _display(data.appointment_id)),
+        ("Clinic", _display(data.clinic_name)),
+        ("Exam Type", _display(data.exam_type)),
+        ("Appointment", appointment_display),
+        ("Phone", _display(data.phone)),
+        ("Invoice Emailed To", _display(data.email)),
+        ("Item", "Ultrasound Exam Images"),
+        ("Amount", f"${data.amount_cents / 100:,.2f} {escape(data.currency.upper())}"),
+        (
+            "Due Date",
+            _format_local_date(data.due_at, data.clinic_timezone, naive_is_utc=True),
+        ),
+        ("Invoice Sent", sent_display),
+        ("Sent By", _display(data.sent_by)),
+        ("Payment", '<font color="#d93025">Awaiting payment</font>'),
+    )
+
+    widgets: list[dict] = [
+        {"textParagraph": {"text": f"<b>{label}:</b> {value}"}} for label, value in rows
+    ]
+
+    if data.invoice_url:
+        widgets.append(
+            {
+                "buttonList": {
+                    "buttons": [
+                        {
+                            "text": "View invoice",
+                            "onClick": {"openLink": {"url": data.invoice_url}},
+                        }
+                    ]
+                }
+            }
+        )
+
+    return {
+        "cardsV2": [
+            {
+                "cardId": "image_invoice_card",
+                "card": {
+                    "header": {
+                        "title": "🧾 Image Invoice Sent",
+                        "subtitle": "Find invoice details below",
+                    },
+                    "sections": [
+                        {
+                            "widgets": [
+                                {
+                                    "textParagraph": {
+                                        "text": (
+                                            '<b><font color="#1a73e8">IMAGE INVOICE SENT</font></b>'
+                                        )
+                                    }
+                                }
+                            ],
+                        },
+                        {"widgets": widgets},
+                    ],
+                },
+            }
+        ]
+    }
+
+
+def send_image_invoice_sent_card(
+    data: ImageInvoiceSentCardData,
+) -> None:
+    webhook_url = settings.gchat_webhook_image_invoice_sent
+
+    if not webhook_url:
+        raise RuntimeError("GCHAT_WEBHOOK_IMAGE_INVOICE_SENT is not configured.")
+
+    card = _build_image_invoice_card(data)
+
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            response = client.post(webhook_url, json=card)
+    except httpx.HTTPError as exc:
+        # The class name only: httpx messages can contain the webhook URL,
+        # whose query string is the credential.
+        raise GoogleChatApiError(f"Could not reach Google Chat: {type(exc).__name__}") from None
+
+    if response.status_code >= 400:
+        raise GoogleChatApiError(
+            f"Google Chat rejected the image invoice card with HTTP {response.status_code}."
+        )
+
+
 def send_patient_checked_in_card(
     data: PatientCheckedInCardData,
 ) -> None:

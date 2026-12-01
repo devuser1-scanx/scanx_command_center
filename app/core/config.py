@@ -124,16 +124,6 @@ class Settings(BaseSettings):
     #   2 -> payment link
     twilio_payment_template_sid: str | None = None
 
-    # Fax Portal "Send prefill link to patient": the Content Template of the RCS
-    # card with the Book Appointment button (see
-    # Twilio_Prefill_Link_RCS_Template.md). Unset: the link goes as a plain text.
-    #
-    # Content variables:
-    #   1 -> patient first name
-    #   2 -> exam (e.g. "liver ultrasound")
-    #   3 -> the patient's personal booking link
-    twilio_prefill_link_content_sid: str | None = None
-
     # Public base URL of this API (e.g. https://<service>.run.app), used to tell
     # Twilio where to post message status callbacks and call instructions, and
     # to verify their signatures. Unset: texts are still sent, just without
@@ -179,6 +169,10 @@ class Settings(BaseSettings):
     # Patient Inbox: the space alerted when a patient messages us ("New Patient
     # Message In Inbox"). Unset: incoming messages are still saved, no alert.
     gchat_webhook_inbox: str | None = None
+
+    # The space told when an image invoice has been emailed to a patient.
+    # Unset: invoices are still sent, no alert.
+    gchat_webhook_image_invoice_sent: str | None = None
 
     # Google Chat card buttons.
     #

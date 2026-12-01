@@ -514,14 +514,33 @@ class SendMessageResponse(BaseModel):
     channel: Literal["rcs", "sms"]
 
 
+class PrefillExamOption(BaseModel):
+    key: str
+    name: str
+
+
+class PrefillLinkRequest(BaseModel):
+    # The card's choices; left out, they come from the referral.
+    title: str | None = Field(default=None, max_length=10)
+    exam_key: str | None = Field(default=None, max_length=50)
+    doctor_name: str | None = Field(default=None, max_length=100)
+
+
 class PrefillLinkDraftResponse(BaseModel):
     """The "Send prefill link to patient" confirmation."""
 
-    # The text the patient will get; [personal link] stands in for the link.
+    # What the patient will get; the personal link itself is never shown.
     message: str
     # True when it goes as an RCS card with a Book Appointment button (the text
     # is then the card's wording); False when it goes as a plain text.
     as_card: bool = False
+    # The card's greeting, exam (name and picture) and ordering doctor, and what
+    # can be chosen.
+    title: str | None = None
+    exam_key: str | None = None
+    doctor_name: str = ""
+    title_options: list[str] = []
+    exam_options: list[PrefillExamOption] = []
     # Why it cannot be sent yet; None when it can.
     blocked_reason: str | None
 
