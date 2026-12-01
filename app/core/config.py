@@ -180,6 +180,11 @@ class Settings(BaseSettings):
     # Message In Inbox"). Unset: incoming messages are still saved, no alert.
     gchat_webhook_inbox: str | None = None
 
+    # Patient Inbox attachments: the private bucket a patient's file is copied
+    # into (from Twilio) the first time someone opens it. Unset: every view
+    # fetches the file from Twilio again.
+    inbox_media_bucket: str | None = None
+
     # Google Chat card buttons.
     #
     # n8n webhooks behind "Admit patient" / "Ask to wait".
