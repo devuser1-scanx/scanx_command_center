@@ -173,6 +173,10 @@ class Settings(BaseSettings):
     # The space told when an image invoice has been emailed to a patient.
     # Unset: invoices are still sent, no alert.
     gchat_webhook_image_invoice_sent: str | None = None
+    # Patient Inbox attachments: the private bucket a patient's file is copied
+    # into (from Twilio) the first time someone opens it. Unset: every view
+    # fetches the file from Twilio again.
+    inbox_media_bucket: str | None = None
 
     # Google Chat card buttons.
     #

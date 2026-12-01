@@ -18,7 +18,7 @@ from app.schemas.inbox import (
     ReplyRequest,
     SendResponse,
 )
-from app.services import inbox
+from app.services import inbox, inbox_attachments
 
 # The Patient Inbox (Messages): reading needs messages.view; sending texts and
 # cards, and deleting a conversation, needs messages.send.
@@ -52,6 +52,28 @@ def list_messages(
 
     return InboxMessagesResponse(items=inbox.list_messages(conversation_id))
 
+@router.get("/conversations/{conversation_id}/messages/{message_id}/media/{index}")
+def get_attachment(
+    conversation_id: str,
+    message_id: str,
+    index: int,
+    current_user: CCUser = Depends(require_permission("messages.view")),
+) -> Response:
+    """A file the patient sent. Safe types (images, PDF, audio, video) are
+    served as themselves; anything else only as a download."""
+    del current_user
+    attachment = inbox_attachments.get_attachment(conversation_id, message_id, index)
+    disposition = "inline" if attachment.inline else "attachment"
+
+    return Response(
+        content=attachment.content,
+        media_type=attachment.media_type,
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{attachment.filename}"',
+            "Cache-Control": "private, max-age=300",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 @router.post("/conversations/{conversation_id}/read", status_code=status.HTTP_204_NO_CONTENT)
 def mark_conversation_read(

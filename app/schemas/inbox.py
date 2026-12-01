@@ -25,6 +25,13 @@ class ConversationResponse(BaseModel):
 class ConversationsResponse(BaseModel):
     items: list[ConversationResponse]
 
+class InboxMediaResponse(BaseModel):
+    """One attachment; its file is served by
+    GET /inbox/conversations/{id}/messages/{message_id}/media/{index}."""
+
+    index: int
+    # Unknown (None) for older messages until the file is first opened.
+    content_type: str | None
 
 class InboxMessageResponse(BaseModel):
     id: str
@@ -38,6 +45,7 @@ class InboxMessageResponse(BaseModel):
     sent_by: str | None
     type: str | None
     media_url: str | None
+    media: list[InboxMediaResponse] = []
     meta: dict[str, Any] | None
 
 

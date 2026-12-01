@@ -18,6 +18,7 @@ from app.schemas.inbox import (
     CatalogOption,
     ConversationResponse,
     InboxCatalogResponse,
+    InboxMediaResponse,
     InboxMessageResponse,
     SendResponse,
 )
@@ -138,6 +139,17 @@ def list_conversations() -> list[ConversationResponse]:
 
     return [_conversation_response(item, names) for item in raw]
 
+def media_items(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """A message's attachments: its `media` list, or, for messages saved before
+    there was one (the standalone Inbox kept only the first), `mediaUrl`."""
+    media = message.get("media")
+
+    if isinstance(media, list) and media:
+        return [item for item in media if isinstance(item, dict)]
+
+    url = message.get("mediaUrl")
+
+    return [{"url": url, "contentType": None}] if url else []
 
 def list_messages(conversation_id: str) -> list[InboxMessageResponse]:
     _check_id(conversation_id)
@@ -155,6 +167,10 @@ def list_messages(conversation_id: str) -> list[InboxMessageResponse]:
             sent_by=item.get("sentBy"),
             type=item.get("type"),
             media_url=item.get("mediaUrl"),
+            media=[
+                InboxMediaResponse(index=index, content_type=media.get("contentType") or None)
+                for index, media in enumerate(media_items(item))
+            ],
             meta=item.get("meta"),
         )
         for item in inbox_store.list_messages(conversation_id)

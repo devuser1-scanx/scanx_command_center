@@ -15,7 +15,8 @@ from google.cloud import firestore
 #       lastMessageAt, lastMessage, unreadCount
 #   conversations/{id}/messages/{auto id}
 #       sid, direction, body, from, to, status, createdAt, sentBy, type, meta,
-#       mediaUrl (first attachment), media ([{url, contentType}], every one)
+#       mediaUrl (first attachment), media ([{url, contentType, path?, size?}],
+#       every one; path: the copy in INBOX_MEDIA_BUCKET, once someone opened it)
 #
 # Incoming messages are written by Command Center's Twilio webhook
 # (record_inbound), and what its users send by record_outbound.
@@ -70,6 +71,23 @@ def list_messages(conversation_id: str) -> list[dict[str, Any]]:
     )
 
     return [_with_id(snapshot) for snapshot in query.stream(**_CALL)]
+
+
+def get_message(conversation_id: str, message_id: str) -> dict[str, Any] | None:
+    snapshot = _conversation(conversation_id).collection(MESSAGES).document(message_id).get(**_CALL)
+
+    return _with_id(snapshot) if snapshot.exists else None
+
+
+def set_media(conversation_id: str, message_id: str, media: list[dict[str, Any]]) -> None:
+    """Replaces a message's attachment list (to record where a copy is kept)."""
+    try:
+        _conversation(conversation_id).collection(MESSAGES).document(message_id).update(
+            {"media": media}, **_CALL
+        )
+    except NotFound:
+        # Deleted meanwhile: nothing to record.
+        return
 
 
 def mark_read(conversation_id: str) -> None:
