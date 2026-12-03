@@ -139,6 +139,7 @@ def list_conversations() -> list[ConversationResponse]:
 
     return [_conversation_response(item, names) for item in raw]
 
+
 def media_items(message: dict[str, Any]) -> list[dict[str, Any]]:
     """A message's attachments: its `media` list, or, for messages saved before
     there was one (the standalone Inbox kept only the first), `mediaUrl`."""
@@ -150,6 +151,7 @@ def media_items(message: dict[str, Any]) -> list[dict[str, Any]]:
     url = message.get("mediaUrl")
 
     return [{"url": url, "contentType": None}] if url else []
+
 
 def list_messages(conversation_id: str) -> list[InboxMessageResponse]:
     _check_id(conversation_id)

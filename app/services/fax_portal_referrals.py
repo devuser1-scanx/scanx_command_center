@@ -32,6 +32,7 @@ BOOKED = "appointment_booked"
 NOT_REFERRAL = "not_referral"
 DECLINED = "declined"
 EXCEPTION = "exception"
+REQUESTED_INSURANCE = "requested_insurance"
 
 # Statuses an agent works day to day; cards move freely between them.
 WORKING = {READY, FOLLOW_UP, CALLBACK}
@@ -266,6 +267,20 @@ def move_referral(
             raise InvalidMoveError(
                 "Only referrals in Fax Provider Name Pending can move to Didn't Respond."
             )
+
+    elif to_status == REQUESTED_INSURANCE:
+        # Only the "Insurance - send back to referring physician" fax puts a card
+        # here, once the fax has gone out. Didn't Respond is closed but still
+        # faxable, so it may move too.
+        if source != "button":
+            raise InvalidMoveError(
+                "Use Insurance - send back to referring physician in the referral case."
+            )
+
+        if from_status == REVIEW or (not from_open and from_status != DIDNT_RESPOND):
+            raise InvalidMoveError("This referral cannot be moved to Requested Insurance from here.")
+
+        action = "request_insurance"
 
     elif to_status == DECLINED:
         if not from_open or from_status == REVIEW:

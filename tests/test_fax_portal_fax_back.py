@@ -587,7 +587,7 @@ def test_the_insurance_draft_copes_with_missing_details(
     assert "From: ScanX Imaging\n" in body
 
 
-def test_an_insurance_fax_is_sent_audited_and_never_moves_the_referral(
+def test_an_insurance_fax_is_sent_audited_and_moves_the_referral_to_requested_insurance(
     client: TestClient, db_session: Session, agent: Any, email: FakeEmail
 ) -> None:
     card = unreachable(db_session, agent)
@@ -597,11 +597,11 @@ def test_an_insurance_fax_is_sent_audited_and_never_moves_the_referral(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json()["moved_to"] is None
+    assert response.json()["moved_to"] == "requested_insurance"
     assert email.sent[0]["subject"] == "Referral Returned"
     assert len(email.sent[0]["attachments"]) == 1
     db_session.refresh(card)
-    assert card.status == "fax_provider_name_pending"
+    assert card.status == "requested_insurance"
     entry = db_session.scalars(
         select(CCFpActivityLog).where(CCFpActivityLog.action == "fax_back")
     ).one()

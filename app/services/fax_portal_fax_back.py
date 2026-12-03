@@ -30,6 +30,7 @@ from app.services.fax_portal_activity import log_activity
 from app.services.fax_portal_referrals import (
     DIDNT_RESPOND,
     FAX_PENDING,
+    REQUESTED_INSURANCE,
     REVIEW,
     MoveExtra,
     ReferralError,
@@ -459,6 +460,21 @@ def send_fax_back(
             user_agent=user_agent,
         )
         moved_to = DIDNT_RESPOND
+    elif payload.kind == "insurance":
+        # The patient opted for insurance and the physician has been told:
+        # the card moves to the Requested Insurance column.
+        move_referral(
+            db,
+            card.id,
+            REQUESTED_INSURANCE,
+            source="button",
+            user=user,
+            role_codes=role_codes,
+            extra=MoveExtra(note="Patient wants to use insurance: referral returned"),
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        moved_to = REQUESTED_INSURANCE
 
     log_activity(
         db,

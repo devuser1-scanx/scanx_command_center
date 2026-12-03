@@ -52,6 +52,7 @@ def list_messages(
 
     return InboxMessagesResponse(items=inbox.list_messages(conversation_id))
 
+
 @router.get("/conversations/{conversation_id}/messages/{message_id}/media/{index}")
 def get_attachment(
     conversation_id: str,
@@ -74,6 +75,7 @@ def get_attachment(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
 
 @router.post("/conversations/{conversation_id}/read", status_code=status.HTTP_204_NO_CONTENT)
 def mark_conversation_read(

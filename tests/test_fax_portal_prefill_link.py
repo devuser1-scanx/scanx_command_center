@@ -402,9 +402,19 @@ def test_opening_the_link_only_asks_for_consent(client: TestClient, db_session: 
     response = open_link(client, prefill.make_token(card.id))
 
     assert response.status_code == 200 and "location" not in response.headers
-    assert "Fill in your booking form for you?" in response.text
-    assert "Yes, fill it in" in response.text and "fill it in myself" in response.text
-    assert "expires in 7 days" in response.text
+    assert "Fill in your booking form for you?" not in response.text
+    assert "ScanX Health requests your authorization to prefill" in response.text
+    assert ">Yes</button>" in response.text and "fill it in myself" in response.text
+    # The next steps, in order.
+    assert "Next Steps" in response.text
+    steps = [
+        "Select date and time",
+        "Review appointment form",
+        "Complete Payment",
+    ]
+    positions = [response.text.index(step) for step in steps]
+    assert positions == sorted(positions)
+    assert "Link expires in 7 days." in response.text
     # Nothing about the patient on a page anyone with the link can open.
     for private in ("Maria", "Lopez", "maria@example.com", "2145550187"):
         assert private not in response.text

@@ -34,27 +34,47 @@ _STYLE = (
     ".box{background:#fff;border-radius:16px;padding:28px 22px;max-width:380px;width:100%;"
     "text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.25)}"
     ".brand{margin:0 0 14px;color:#8b6f47;font-size:14px;font-weight:bold}"
-    "h1{font-size:20px;margin:0 0 12px}"
     "p{font-size:15px;line-height:1.5;margin:0 0 20px}"
+    ".ask{font-size:17px;font-weight:bold}"
     "button{display:block;width:100%;padding:14px;border-radius:10px;font-size:16px;"
     "font-weight:bold;cursor:pointer;margin-top:10px}"
     ".yes{background:#2f6fc0;border:1px solid #2f6fc0;color:#fff}"
     ".no{background:#fff;border:1px solid #cfc6b6;color:#2d2d2d}"
     ".note{font-size:12px;color:#6b6f78;margin:18px 0 0}"
+    # What happens after either answer: a panel of three numbered steps joined by a
+    # line, so it reads as a sequence that starts once a button is tapped.
+    ".next{margin:24px 0 0;padding:16px 16px 4px;background:#faf8f3;"
+    "border:1px solid #eadfcb;border-radius:12px;text-align:left}"
+    ".next h2{margin:0 0 14px;font-size:15px;color:#8b6f47}"
+    ".steps{list-style:none;margin:0;padding:0}"
+    ".steps li{position:relative;min-height:30px;padding:0 0 18px 44px}"
+    ".steps .n{position:absolute;left:0;top:0;display:flex;align-items:center;"
+    "justify-content:center;width:30px;height:30px;border-radius:50%;background:#8b6f47;"
+    "color:#fff;font-size:14px;font-weight:bold}"
+    ".steps li:not(:last-child)::before{content:'';position:absolute;left:14px;top:34px;"
+    "bottom:4px;width:2px;background:#d9cdb8}"
+    # Padded so a one-line title sits level with its number.
+    ".steps b{display:block;padding-top:5px;font-size:14px;line-height:20px;color:#2d2d2d}"
 )
 
 _CONSENT = (
-    "<h1>Fill in your booking form for you?</h1>"
-    "<p>May ScanX use the information from your doctor&#39;s referral to fill in your "
-    "booking form?</p>"
+    "<p class='ask'>ScanX Health requests your authorization to prefill your appointment "
+    "form with your doctor&#39;s referred details.</p>"
     # No action: the answer is posted back to this same address.
     "<form method='post'>"
-    "<button class='yes' type='submit' name='consent' value='yes'>Yes, fill it in</button>"
+    "<button class='yes' type='submit' name='consent' value='yes'>Yes</button>"
     "<button class='no' type='submit' name='consent' value='no'>"
     "No, I&#39;ll fill it in myself</button>"
     "</form>"
-    "<p class='note'>This link is personal to you and expires in "
-    f"{fax_portal_prefill_link.TOKEN_DAYS} days. Please don&#39;t share it.</p>"
+    "<section class='next'>"
+    "<h2>Next Steps</h2>"
+    "<ol class='steps'>"
+    "<li><span class='n'>1</span><b>Select date and time</b></li>"
+    "<li><span class='n'>2</span><b>Review appointment form</b></li>"
+    "<li><span class='n'>3</span><b>Complete Payment</b></li>"
+    "</ol>"
+    "</section>"
+    f"<p class='note'>Link expires in {fax_portal_prefill_link.TOKEN_DAYS} days.</p>"
 )
 
 

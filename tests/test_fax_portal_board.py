@@ -71,6 +71,7 @@ def test_columns_follow_cc_fp_status_order_and_skip_off_board_statuses(
         "fax_provider_name_pending",
         "didnt_respond",
         "appointment_booked",
+        "requested_insurance",
         "not_referral",
         "exception",
     ]
