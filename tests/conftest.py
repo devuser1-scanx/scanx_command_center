@@ -352,6 +352,13 @@ def db_session(
         session.close()
 
 
+@pytest.fixture(autouse=True)
+def no_report_cache_warmup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Starting the app lists the real reports bucket in the background to warm
+    its cache; every TestClient would do that against Google Cloud Storage."""
+    monkeypatch.setattr("app.main.list_report_groups", lambda: [])
+
+
 @pytest.fixture
 def client(
     db_session: Session,

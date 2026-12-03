@@ -121,10 +121,10 @@ def configured(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def send_path(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Patches the repository, audit and name helpers around send_image_invoice."""
+    appointment = _full_appointment()
+    appointment.email = "  Patient@Example.com "
     state: dict[str, Any] = {
-        "appointment": SimpleNamespace(
-            email="  Patient@Example.com ", clinic_id=3, first_name="Jane", last_name="Doe"
-        ),
+        "appointment": appointment,
         "active": None,
         "row": FakeRow(),
         "audit": [],
@@ -152,7 +152,7 @@ def _send() -> Any:
         FakeSession(),  # type: ignore[arg-type]
         FakeSession(),  # type: ignore[arg-type]
         appointment_id="APPT-1",
-        actor=SimpleNamespace(id=5),  # type: ignore[arg-type]
+        actor=SimpleNamespace(id=5, first_name="Sam", last_name="Staff"),  # type: ignore[arg-type]
         ip_address="203.0.113.9",
         user_agent="pytest",
     )

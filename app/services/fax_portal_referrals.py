@@ -278,7 +278,9 @@ def move_referral(
             )
 
         if from_status == REVIEW or (not from_open and from_status != DIDNT_RESPOND):
-            raise InvalidMoveError("This referral cannot be moved to Requested Insurance from here.")
+            raise InvalidMoveError(
+                "This referral cannot be moved to Requested Insurance from here."
+            )
 
         action = "request_insurance"
 

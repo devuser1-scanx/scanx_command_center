@@ -317,9 +317,11 @@ def test_nothing_is_sent_if_the_picture_cannot_be_loaded(
         raise signed_urls.SignedUrlError("down")
 
     monkeypatch.setattr(signed_urls, "get_signed_media_url", broken)
-    card = ready_card(db_session, exam="Thyroid Ultrasound")
+    card = ready_card(db_session, exam="Thyroid Ultrasound", physician_name="Dr. Whitaker")
 
-    assert send(client, staff, card).status_code == 502
+    response = send(client, staff, card)
+
+    assert response.status_code == 502 and "picture" in response.json()["detail"]
     assert content.calls == []
 
 

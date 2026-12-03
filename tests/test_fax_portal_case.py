@@ -10,6 +10,8 @@ from fax_portal_helpers import add_clinic_and_exam, auth_headers, make_card, mak
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.db.prod_session import get_prod_db
+from app.main import app
 from app.models.fax_portal import (
     CCFpActivityLog,
     CCFpCallLog,
@@ -187,6 +189,9 @@ def test_case_for_a_missing_referral_is_404(
 
 
 def test_case_endpoints_need_access(client: TestClient, db_session: Session) -> None:
+    # The booking endpoint also takes the production database; being refused must
+    # not depend on one being configured. The client fixture clears this.
+    app.dependency_overrides[get_prod_db] = lambda: None
     card = worked_card(db_session)
     sono = auth_headers(client, make_user(db_session, "sonographer"))
 
