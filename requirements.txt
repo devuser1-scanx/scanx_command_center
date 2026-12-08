@@ -20,6 +20,12 @@ google-cloud-firestore==2.34.1
 # raw parentheses, which gRPC 1.85 rejects ("Illegal header value").
 google-api-core>=2.35.0
 
+# Superbill PDFs. Pure Python with no system libraries, so the slim image needs
+# no extra apt packages. Pillow is ReportLab's own dependency, pinned so the
+# image gets a known version.
+reportlab==5.1.3
+pillow==13.0.0
+
 # Not a direct dependency - pulled in transitively (observed inside the
 # built Docker image, not in the local dev venv). Pinned explicitly to
 # force the patched version and clear the Trivy HIGH finding for

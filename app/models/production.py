@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -11,6 +13,7 @@ from sqlalchemy import (
     String,
     Text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.prod_base import ProdBase
@@ -238,3 +241,49 @@ class Upload(ProdBase):
         nullable=True,
     )
     verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
+
+class AppointmentPaymentInfo(ProdBase):
+    """One payment summary row per appointment, kept up to date from Acuity's
+    webhook. payment_mode is free-form in practice (Card, Cash, Unpaid,
+    Paid (No Record), Split, Other, None, No Charge, ...).
+    """
+
+    __tablename__ = "appointment_payment_info"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    appointment_id: Mapped[str] = mapped_column(String(50), nullable=False)
+
+    payment_mode: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    processors: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    list_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    final_price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    amount_collected: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ClinicalStaff(ProdBase):
+    """Sonographers, radiologists and cardiologists (`scanx_clinical_staff`,
+    created by hand in Cloud SQL)."""
+
+    __tablename__ = "scanx_clinical_staff"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    first_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    last_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    credentials: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    npi: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+
+class ExamCptCode(ProdBase):
+    """CPT codes per Acuity appointment type (`scanx_exam_cpt_codes`, created
+    by hand in Cloud SQL). appointment_type matches Acuity's exact spelling."""
+
+    __tablename__ = "scanx_exam_cpt_codes"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    appointment_type: Mapped[str] = mapped_column(String(150), nullable=False)
+    cpt_codes: Mapped[list[str]] = mapped_column(ARRAY(String(5)), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False)

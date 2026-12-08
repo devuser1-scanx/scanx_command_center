@@ -9,6 +9,7 @@ from fastapi import (
     Form,
     Query,
     Request,
+    Response,
     UploadFile,
 )
 from sqlalchemy.orm import Session
@@ -46,6 +47,11 @@ from app.schemas.sms import (
     SendSmsResponse,
     SmsPrefillResponse,
 )
+from app.schemas.superbills import (
+    SuperbillForm,
+    SuperbillPrefillResponse,
+    SuperbillSendResponse,
+)
 from app.schemas.transvag_form_links import (
     TransvagFormLinkResponse,
 )
@@ -82,6 +88,11 @@ from app.services.scrotal_form_links import (
 from app.services.sms import (
     get_sms_prefill,
     send_patient_sms,
+)
+from app.services.superbills import (
+    get_superbill_prefill,
+    render_superbill_preview,
+    send_superbill,
 )
 from app.services.transvag_form_links import (
     create_transvag_form_link_for_appointment,
@@ -290,6 +301,63 @@ def send_image_invoice_route(
         actor=current_user,
         ip_address=(request.client.host if request.client else None),
         user_agent=request.headers.get("user-agent"),
+    )
+
+
+@router.get(
+    "/{appointment_id}/superbill/prefill",
+    response_model=SuperbillPrefillResponse,
+)
+def get_superbill_prefill_route(
+    appointment_id: str,
+    prod_db: Session = Depends(get_prod_db),
+    current_user: CCUser = Depends(require_permission("patients.view")),
+) -> SuperbillPrefillResponse:
+    return get_superbill_prefill(prod_db, appointment_id=appointment_id)
+
+
+@router.post(
+    "/{appointment_id}/superbill/preview",
+    response_class=Response,
+    responses={200: {"content": {"application/pdf": {}}}},
+)
+def preview_superbill_route(
+    appointment_id: str,
+    payload: SuperbillForm,
+    prod_db: Session = Depends(get_prod_db),
+    current_user: CCUser = Depends(require_permission("patients.view")),
+) -> Response:
+    filename, pdf = render_superbill_preview(
+        prod_db,
+        appointment_id=appointment_id,
+        form=payload,
+    )
+
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post(
+    "/{appointment_id}/superbill/send",
+    response_model=SuperbillSendResponse,
+)
+def send_superbill_route(
+    appointment_id: str,
+    payload: SuperbillForm,
+    prod_db: Session = Depends(get_prod_db),
+    current_user: CCUser = Depends(require_permission("patients.view")),
+) -> SuperbillSendResponse:
+    return send_superbill(
+        prod_db,
+        appointment_id=appointment_id,
+        form=payload,
+        actor=current_user,
     )
 
 
