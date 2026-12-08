@@ -88,7 +88,14 @@ def send_email(
     message.attach(MIMEText(html_body, "html"))
 
     for attachment in attachments:
-        part = MIMEApplication(attachment.content)
+        # Keep the declared subtype for application/* files (e.g. a PDF is
+        # sent as application/pdf so mail clients preview it); anything else
+        # stays a generic octet-stream, as before.
+        maintype, _, subtype = (attachment.content_type or "").partition("/")
+        part = MIMEApplication(
+            attachment.content,
+            _subtype=subtype if maintype == "application" and subtype else "octet-stream",
+        )
         part.add_header(
             "Content-Disposition",
             "attachment",
