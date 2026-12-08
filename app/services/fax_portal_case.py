@@ -445,6 +445,10 @@ def get_case(db: Session, referral_id: int) -> CaseDetailResponse:
             address=card.address,
             reason=card.reason,
             reason_other=card.reason_other,
+            diagnosis=card.diagnosis,
+            diagnostic_studies=card.diagnostic_studies,
+            icd_codes=card.icd_codes,
+            ultrasound_exam_type=card.ultrasound_exam_type,
         ),
         clinic=(
             ClinicChoice(

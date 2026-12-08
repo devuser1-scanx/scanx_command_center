@@ -2,17 +2,22 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import jwt
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.integrations import signed_urls
 from app.models.auth import CCUser
-from app.models.fax_portal import CCFpReferralBoard, CCFpReferralExam, CCFpStatus
+from app.models.fax_portal import (
+    CCFpActivityLog,
+    CCFpReferralBoard,
+    CCFpReferralExam,
+    CCFpStatus,
+)
 from app.schemas.fax_portal import (
     PrefillExamOption,
     PrefillLinkDraftResponse,
@@ -31,7 +36,9 @@ from app.services.fax_portal_referrals import (
 # Inbox's exam RCS card (TWILIO_RCS_CARD_CONTENT_SID, same variables) with the
 # personal link behind its button, or as a plain text when that is not set up.
 # Opening it asks the patient whether we may use the referral's details to fill
-# in the booking form. Yes: the Acuity page for their exam and clinic opens with
+# in the booking form. They can answer only after entering the date of birth on
+# the referral; too many wrong dates and that link stops working.
+# Yes: the Acuity page for their exam and clinic opens with
 # their details (and the intake questions) filled in. No: the same page opens
 # with nothing about them filled in.
 #
@@ -59,6 +66,13 @@ CANNOT_OPEN = "We could not open the booking page. Please call us and we will he
 # the patient's booking form, so it is not kept or shown to staff.
 HIDDEN_LINK = "[personal link sent]"
 
+# Wrong dates of birth allowed per link, and how long a right one stays good for.
+DOB_ATTEMPTS = 5
+VERIFIED_MINUTES = 30
+VERIFIED_TYPE = "fp_prefill_dob_verified"
+DOB_FAILED = "prefill_dob_failed"
+TOO_MANY_TRIES = "Too many incorrect attempts. Please call us and we will help you book."
+
 
 class LinkError(Exception):
     """The link cannot be used; `message` is safe to show to the patient."""
@@ -66,6 +80,10 @@ class LinkError(Exception):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
+
+
+class NotVerifiedError(Exception):
+    """An answer without a current date of birth check behind it."""
 
 
 def make_token(referral_id: int, *, now: datetime | None = None) -> str:
@@ -78,9 +96,10 @@ def make_token(referral_id: int, *, now: datetime | None = None) -> str:
     )
 
 
-def read_token(token: str) -> int:
-    """The referral id a token was made for. Raises LinkError if it is not one
-    of ours, was altered, or has expired."""
+def _read_link(token: str) -> tuple[int, int]:
+    """The referral id a token was made for, and its expiry (which tells one
+    link from another). Raises LinkError if it is not one of ours, was altered,
+    or has expired."""
     try:
         claims: dict[str, Any] = jwt.decode(
             token,
@@ -98,7 +117,11 @@ def read_token(token: str) -> int:
     if claims.get("typ") != TOKEN_TYPE or not isinstance(referral_id, int):
         raise LinkError(NOT_VALID)
 
-    return referral_id
+    return referral_id, int(claims["exp"])
+
+
+def read_token(token: str) -> int:
+    return _read_link(token)[0]
 
 
 def _secure_link(referral_id: int) -> str | None:
@@ -228,6 +251,9 @@ def _block_reason(db: Session, card: R) -> str | None:
 
     if status_row is not None and not status_row.is_open:
         return "This referral is closed."
+
+    if card.dob is None:
+        return "Add the patient's date of birth before sending the link."
 
     if not settings.public_api_base_url:
         return "The public link address is not set up (PUBLIC_API_BASE_URL)."
@@ -371,7 +397,8 @@ def send_prefill_link(
 
 def _linked_card(db: Session, token: str) -> R:
     """The referral a link is for, if the link can still be used."""
-    card = db.get(R, read_token(token))
+    referral_id, link = _read_link(token)
+    card = db.get(R, referral_id)
 
     if card is None:
         raise LinkError(NOT_VALID)
@@ -383,7 +410,119 @@ def _linked_card(db: Session, token: str) -> R:
             "This request is already complete. If you still need an appointment, please call us."
         )
 
+    # With no date of birth there is nothing to check the patient against.
+    if card.dob is None:
+        logger.warning("Prefill link for referral %s has no date of birth to check", card.id)
+
+        raise LinkError(CANNOT_OPEN)
+
+    if _wrong_tries(db, card.id, link) >= DOB_ATTEMPTS:
+        raise LinkError(TOO_MANY_TRIES)
+
     return card
+
+
+def _wrong_tries(db: Session, referral_id: int, link: int) -> int:
+    return (
+        db.scalar(
+            select(func.count())
+            .select_from(CCFpActivityLog)
+            .where(
+                CCFpActivityLog.referral_id == referral_id,
+                CCFpActivityLog.action == DOB_FAILED,
+                CCFpActivityLog.details["link"].as_integer() == link,
+            )
+        )
+        or 0
+    )
+
+
+# MM-DD-YYYY, with dashes or slashes, or the same eight digits run together.
+_DOB_FORMS = (
+    re.compile(r"(\d{1,2})[-/](\d{1,2})[-/](\d{4})"),
+    re.compile(r"(\d{2})(\d{2})(\d{4})"),
+)
+
+
+def parse_dob(entered: str) -> date | None:
+    """The date the patient typed as MM-DD-YYYY, or None if it is not one."""
+    for form in _DOB_FORMS:
+        found = form.fullmatch(entered.strip())
+
+        if found:
+            month, day, year = (int(part) for part in found.groups())
+
+            try:
+                return date(year, month, day)
+            except ValueError:
+                return None
+
+    return None
+
+
+def verify_dob(
+    db: Session,
+    token: str,
+    entered: str,
+    *,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> str | None:
+    """A short-lived proof if `entered` (MM-DD-YYYY) is the referral's date of
+    birth, else None. A wrong date is recorded (never the date itself); the last
+    allowed one raises LinkError. Commits."""
+    referral_id, link = _read_link(token)
+    # One check at a time per referral, so parallel guesses cannot pass the limit.
+    db.execute(select(R.id).where(R.id == referral_id).with_for_update())
+    card = _linked_card(db, token)
+
+    given = parse_dob(entered)
+
+    if given is None:
+        return None
+
+    if given != card.dob:
+        tries = _wrong_tries(db, card.id, link) + 1
+        log_activity(
+            db,
+            section="referral_case",
+            action=DOB_FAILED,
+            referral_id=card.id,
+            fax_id=card.fax_id,
+            details={"link": link},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        db.commit()
+
+        if tries >= DOB_ATTEMPTS:
+            raise LinkError(TOO_MANY_TRIES)
+
+        return None
+
+    return jwt.encode(
+        {
+            "typ": VERIFIED_TYPE,
+            "r": card.id,
+            "exp": datetime.now(UTC) + timedelta(minutes=VERIFIED_MINUTES),
+        },
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+
+
+def _is_verified(proof: str, referral_id: int) -> bool:
+    try:
+        claims: dict[str, Any] = jwt.decode(
+            proof,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp"]},
+        )
+    except jwt.PyJWTError:
+        return False
+
+    return claims.get("typ") == VERIFIED_TYPE and claims.get("r") == referral_id
 
 
 def check_link(db: Session, token: str) -> None:
@@ -403,12 +542,17 @@ def open_link(
     token: str,
     *,
     consent: bool,
+    proof: str,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> str:
     """The Acuity URL for the patient's answer: prefilled if they agreed, blank
-    (exam and clinic only) if not. Records the answer."""
+    (exam and clinic only) if not. Records the answer. Raises NotVerifiedError
+    unless `proof` is from verify_dob for this referral."""
     card = _linked_card(db, token)
+
+    if not _is_verified(proof, card.id):
+        raise NotVerifiedError
 
     if consent:
         url, blocked = build_booking_link(db, card, include_intake_fields=True)

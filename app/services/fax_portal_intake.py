@@ -60,6 +60,9 @@ TEXT_FIELDS = (
     "physician_fax_no",
     "physician_email",
     "address",
+    "diagnosis",
+    "diagnostic_studies",
+    "ultrasound_exam_type",
 )
 
 
@@ -191,7 +194,13 @@ def _fax_texts(db: Session, card: R, fax: CCFpFax, documents: list[CCFpFaxDocume
         else None
     )
 
-    texts = [fax.summary, fax.diagnostic_studies_raw, fax.diagnoses_raw, fax.job_name]
+    texts = [
+        fax.ultrasound_exam_type,
+        fax.summary,
+        fax.diagnostic_studies_raw,
+        fax.diagnoses_raw,
+        fax.job_name,
+    ]
 
     for document in documents:
         if (
@@ -309,6 +318,10 @@ def get_intake_detail(db: Session, referral_id: int) -> IntakeDetailResponse:
             address=card.address,
             reason=card.reason,
             reason_other=card.reason_other,
+            diagnosis=card.diagnosis,
+            diagnostic_studies=card.diagnostic_studies,
+            icd_codes=card.icd_codes,
+            ultrasound_exam_type=card.ultrasound_exam_type,
         ),
         clinic=(
             ClinicChoice(
@@ -463,6 +476,12 @@ def update_intake(
     if "dob" in provided:
         record("dob", card.dob, payload.dob)
         card.dob = payload.dob
+
+    if "icd_codes" in provided:
+        codes = [code.strip() for code in payload.icd_codes or [] if code.strip()]
+        new_codes = list(dict.fromkeys(codes)) or None
+        record("icd_codes", card.icd_codes, new_codes)
+        card.icd_codes = new_codes
 
     if "acuity_calendar_id" in provided:
         _set_clinic(db, card, payload.acuity_calendar_id, record)

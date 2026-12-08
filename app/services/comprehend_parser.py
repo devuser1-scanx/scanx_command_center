@@ -47,6 +47,9 @@ INSURANCE_BENEFIT_KEYS = (
 
 _PHONE_IN_TEXT = re.compile(r"\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b")
 _NAME_SUFFIXES = {"jr", "jr.", "sr", "sr.", "ii", "iii", "iv"}
+_EMAIL = re.compile(r"[^@\s,;<>()]+@[^@\s,;<>()]+\.[^@\s,;<>()]+")
+# The width of cc_fp_referral_board.email: a cut-off address is a wrong address.
+EMAIL_MAX = 150
 
 
 # ---------------------------------------------------------------------
@@ -165,6 +168,33 @@ def to_str_list(value: Any) -> list[str]:
     return []
 
 
+def to_email(value: Any) -> str | None:
+    """An address that looks like one, else None ("N/A", "not on file", two
+    addresses run together). It prefills the patient's booking form, so a
+    doubtful value is better left blank."""
+    if isinstance(value, list):
+        return next((found for found in (to_email(item) for item in value) if found), None)
+
+    text = to_str(value)
+
+    if text is None or len(text) > EMAIL_MAX or not _EMAIL.fullmatch(text):
+        return None
+
+    return text
+
+
+def to_codes(value: Any) -> list[str]:
+    """ICD codes from a list or a "R74.8, K76.0" string, without repeats."""
+    if isinstance(value, list):
+        codes = [code for item in value for code in to_codes(item)]
+    elif isinstance(value, str):
+        codes = [part.strip() for part in re.split(r"[,;]", value) if part.strip()]
+    else:
+        codes = []
+
+    return list(dict.fromkeys(codes))
+
+
 def snake_case(key: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")
 
@@ -216,6 +246,9 @@ class ParsedFax:
     providers: list[dict[str, Any]] = field(default_factory=list)
     documents: list[dict[str, Any]] = field(default_factory=list)
     insurance: list[dict[str, Any]] = field(default_factory=list)
+    # Email and clinical details for each card: one per patient, or a single one
+    # when the fax names no patient.
+    details: list[dict[str, Any]] = field(default_factory=list)
 
 
 PATIENT_KEYS = (
@@ -304,8 +337,12 @@ def parse_payload(payload: dict[str, Any]) -> ParsedFax:
         "summary": to_str(payload.get("PHI Summary of Docs")),
         "is_multi_patient": to_flag(payload.get("Multi patient")),
         "patient_count": to_small_int(payload.get("Patient count")),
-        "diagnoses_raw": _joined(payload.get("Diagnoses")),
-        "diagnostic_studies_raw": _joined(payload.get("Diagnostic Studies")),
+        "diagnoses_raw": _joined(_first(payload, "Diagnosis", "Diagnoses")),
+        "diagnostic_studies_raw": _joined(
+            _first(payload, "DiagnosticStudies", "Diagnostic Studies")
+        ),
+        "icd_codes": to_codes(payload.get("ICDCodes")) or None,
+        "ultrasound_exam_type": _joined(payload.get("UltrasoundExamType")),
         "page_barcodes": to_str_list(barcodes) or None,
     }
 
@@ -313,6 +350,9 @@ def parse_payload(payload: dict[str, Any]) -> ParsedFax:
 
     # Patients ---------------------------------------------------------
     patient_count = _row_count(payload, PATIENT_KEYS)
+    parsed.details = [
+        _patient_details(payload, i, patient_count) for i in range(max(patient_count, 1))
+    ]
 
     for i in range(patient_count):
         dob_raw = to_str(_at(_array(payload, "PHI DOB"), i))
@@ -330,6 +370,7 @@ def parse_payload(payload: dict[str, Any]) -> ParsedFax:
                 "mrn": to_str(_at(_array(payload, "PHI MRN"), i)),
                 "phone": format_phone(phone),
                 "phone_e164": normalize_e164(phone),
+                "email": parsed.details[i]["email"],
             }
         )
 
@@ -435,6 +476,44 @@ def _joined(value: Any) -> str | None:
         return "; ".join(parts) or None
 
     return to_str(value)
+
+
+def _first(payload: dict[str, Any], *keys: str) -> Any:
+    """The value of the first key that has one (new name first, then old)."""
+    return next((payload[key] for key in keys if payload.get(key) not in (None, "", [])), None)
+
+
+def _for_patient(value: Any, index: int, patient_count: int) -> Any:
+    """One patient's part of a value that arrives once per fax. With one patient
+    it is the whole value. With several, only a list holding one entry per
+    patient can be told apart; anything else belongs to nobody in particular, so
+    one patient's email or diagnosis never lands on another's card."""
+    if patient_count <= 1:
+        return value
+
+    if isinstance(value, list) and len(value) == patient_count:
+        return value[index]
+
+    return None
+
+
+def _patient_details(payload: dict[str, Any], index: int, patient_count: int) -> dict[str, Any]:
+    def mine(*keys: str) -> Any:
+        return _for_patient(_first(payload, *keys), index, patient_count)
+
+    codes = mine("ICDCodes")
+
+    # A flat list of codes is one list for the whole fax, not one per patient.
+    if patient_count > 1 and not isinstance(codes, list):
+        codes = None
+
+    return {
+        "email": to_email(mine("PatientEmail")),
+        "diagnosis": _joined(mine("Diagnosis", "Diagnoses")),
+        "diagnostic_studies": _joined(mine("DiagnosticStudies", "Diagnostic Studies")),
+        "icd_codes": to_codes(codes) or None,
+        "ultrasound_exam_type": _joined(mine("UltrasoundExamType")),
+    }
 
 
 def _npi(value: Any) -> str | None:

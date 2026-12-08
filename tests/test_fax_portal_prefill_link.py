@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import base64
+import hashlib
+import re
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -27,6 +30,7 @@ PHONE = "+12145550187"
 BASE = "https://api.example.test"
 SCHEDULING_URL = "https://app.acuityscheduling.com/schedule.php?owner=1&appointmentType=9"
 ACUITY_PAGE = "https://app.acuityscheduling.com/schedule.php"
+DOB = date(1985, 3, 14)
 
 
 @pytest.fixture
@@ -97,6 +101,7 @@ def ready_card(db: Session, *, exam: str | None = None, **kwargs: Any):
     kwargs.setdefault("first_name", "Maria")
     kwargs.setdefault("last_name", "Lopez")
     kwargs.setdefault("gender", "Female")
+    kwargs.setdefault("dob", DOB)
     kwargs.setdefault("email", "maria@example.com")
     kwargs.setdefault("phone", "(214) 555-0187")
     kwargs.setdefault("phone_e164", PHONE)
@@ -384,10 +389,25 @@ def open_link(client: TestClient, token: str):
     return client.get(f"/fax-portal/book/{token}", follow_redirects=False)
 
 
+def post(client: TestClient, token: str, **data: str):
+    return client.post(f"/fax-portal/book/{token}", data=data, follow_redirects=False)
+
+
+def enter_dob(client: TestClient, token: str, dob: date = DOB):
+    return post(client, token, dob=dob.strftime("%m-%d-%Y"))
+
+
+def proof_from(response: Any) -> str:
+    found = re.search(r"name='verified' value='([^']+)'", response.text)
+
+    return found.group(1) if found else ""
+
+
 def answer(client: TestClient, token: str, consent: str):
-    return client.post(
-        f"/fax-portal/book/{token}", data={"consent": consent}, follow_redirects=False
-    )
+    """The patient's tap after passing the date of birth check."""
+    proof = proof_from(enter_dob(client, token))
+
+    return post(client, token, consent=consent, verified=proof)
 
 
 def consents(db: Session) -> list[str]:
@@ -516,3 +536,111 @@ def test_the_link_stops_working_once_the_referral_is_closed(
     for response in (open_link(client, token), answer(client, token, "yes")):
         assert response.status_code == 410 and "already complete" in response.text
     assert consents(db_session) == []
+
+
+# ---------------------------------------------------------------------
+# The date of birth check
+# ---------------------------------------------------------------------
+
+
+def locked(response: Any) -> bool:
+    return response.text.count(" disabled>") == 2
+
+
+def test_yes_and_no_are_locked_until_the_date_of_birth_matches(
+    client: TestClient, db_session: Session
+) -> None:
+    token = prefill.make_token(ready_card(db_session).id)
+
+    first = open_link(client, token)
+    assert locked(first) and "placeholder='MM-DD-YYYY'" in first.text
+    assert "To verify your identity, please enter your date of birth." in first.text
+    assert "id='pick' type='date'" in first.text
+    # The browser runs the page's one script only if its hash matches.
+    script = first.text.split("<script>")[1].split("</script>")[0]
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    assert f"script-src 'sha256-{digest}'" in first.headers["content-security-policy"]
+
+    wrong = enter_dob(client, token, date(1985, 3, 15))
+    assert locked(wrong) and "does not match" in wrong.text and not proof_from(wrong)
+
+    right = enter_dob(client, token)
+    assert " disabled" not in right.text.split("</style>")[1] and proof_from(right)
+    assert "1985" not in right.text.split("</style>")[1]
+
+
+@pytest.mark.parametrize("typed", ["03-14-1985", "03/14/1985", "3-14-1985", "03141985"])
+def test_the_date_of_birth_is_read_month_first(
+    client: TestClient, db_session: Session, typed: str
+) -> None:
+    token = prefill.make_token(ready_card(db_session).id)
+
+    assert proof_from(post(client, token, dob=typed))
+
+
+def test_a_badly_typed_date_asks_for_the_format_and_costs_no_try(
+    client: TestClient, db_session: Session
+) -> None:
+    token = prefill.make_token(ready_card(db_session).id)
+
+    for typed in ("14-03-1985", "1985-03-14", "3141985", "02-30-1985", "march", "03-14-85"):
+        response = post(client, token, dob=typed)
+
+        assert response.status_code == 200 and locked(response)
+        assert "as MM-DD-YYYY" in response.text
+
+    assert proof_from(enter_dob(client, token))
+
+
+@pytest.mark.parametrize("consent", ["yes", "no"])
+def test_an_answer_without_the_check_goes_nowhere(
+    client: TestClient, db_session: Session, consent: str
+) -> None:
+    card = ready_card(db_session)
+    other = ready_card(db_session)
+    token = prefill.make_token(card.id)
+    borrowed = proof_from(enter_dob(client, prefill.make_token(other.id)))
+    assert borrowed
+
+    for proof in ("", "made-up", token, borrowed):
+        response = post(client, token, consent=consent, verified=proof)
+
+        assert response.status_code == 200 and "location" not in response.headers
+        assert locked(response)
+
+    assert consents(db_session) == []
+
+
+def test_too_many_wrong_dates_stop_that_link_but_not_a_new_one(
+    client: TestClient, db_session: Session
+) -> None:
+    card = ready_card(db_session)
+    token = prefill.make_token(card.id)
+    proof = proof_from(enter_dob(client, token))
+
+    for _ in range(prefill.DOB_ATTEMPTS - 1):
+        assert "does not match" in enter_dob(client, token, date(1990, 1, 1)).text
+
+    last = enter_dob(client, token, date(1990, 1, 1))
+    assert last.status_code == 410 and "Too many" in last.text
+
+    # Not even the right date, or an earlier proof, gets through now.
+    for response in (
+        open_link(client, token),
+        enter_dob(client, token),
+        post(client, token, consent="yes", verified=proof),
+    ):
+        assert response.status_code == 410 and "Too many" in response.text
+
+    newer = prefill.make_token(card.id, now=datetime.now(UTC) + timedelta(seconds=5))
+    assert answer(client, newer, "yes").status_code == 303
+
+
+def test_a_referral_without_a_date_of_birth_cannot_be_sent_or_opened(
+    client: TestClient, db_session: Session, staff: Any, twilio: FakeTwilio
+) -> None:
+    card = ready_card(db_session, dob=None)
+
+    assert "date of birth" in draft(client, staff, card)["blocked_reason"]
+    assert send(client, staff, card).status_code == 422 and twilio.calls == []
+    assert open_link(client, prefill.make_token(card.id)).status_code == 410

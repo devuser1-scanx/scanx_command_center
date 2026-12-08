@@ -245,6 +245,8 @@ class CCFpFax(Base):
     patient_count: Mapped[int | None] = mapped_column(SmallInteger)
     diagnoses_raw: Mapped[str | None] = mapped_column(Text)
     diagnostic_studies_raw: Mapped[str | None] = mapped_column(Text)
+    icd_codes: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    ultrasound_exam_type: Mapped[str | None] = mapped_column(Text)
     page_barcodes: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     gcs_uri: Mapped[str | None] = mapped_column(Text)
     gcs_received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -297,6 +299,7 @@ class CCFpFaxPatient(Base):
     mrn: Mapped[str | None] = mapped_column(String(64))
     phone: Mapped[str | None] = mapped_column(String(32))
     phone_e164: Mapped[str | None] = mapped_column(String(16))
+    email: Mapped[str | None] = mapped_column(String(255))
 
 
 class CCFpProvider(Base):
@@ -527,6 +530,13 @@ class CCFpReferralBoard(Base):
     physician_name: Mapped[str | None] = mapped_column(String(255))
     physician_fax_no: Mapped[str | None] = mapped_column(String(255))
     physician_email: Mapped[str | None] = mapped_column(String(255))
+
+    # Clinical details from the doctor's order: copied from the fax when the card
+    # is created, then correctable. Not Acuity booking-form fields.
+    diagnosis: Mapped[str | None] = mapped_column(Text)
+    diagnostic_studies: Mapped[str | None] = mapped_column(Text)
+    icd_codes: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    ultrasound_exam_type: Mapped[str | None] = mapped_column(Text)
 
     # Review outcome.
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

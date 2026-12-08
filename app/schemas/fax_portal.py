@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -218,6 +218,11 @@ class IntakeFields(BaseModel):
     # One of the Exam 1 reason options, and the free text written beside it.
     reason: str | None = None
     reason_other: str | None = None
+    # Clinical details from the doctor's order.
+    diagnosis: str | None = None
+    diagnostic_studies: str | None = None
+    icd_codes: list[str] | None = None
+    ultrasound_exam_type: str | None = None
 
 
 class ClinicChoice(BaseModel):
@@ -286,6 +291,12 @@ class IntakeUpdateRequest(BaseModel):
     address: str | None = Field(default=None, max_length=500)
     reason: str | None = Field(default=None, max_length=255)
     reason_other: str | None = Field(default=None, max_length=2000)
+    diagnosis: str | None = Field(default=None, max_length=2000)
+    diagnostic_studies: str | None = Field(default=None, max_length=2000)
+    icd_codes: list[Annotated[str, Field(max_length=100)]] | None = Field(
+        default=None, max_length=50
+    )
+    ultrasound_exam_type: str | None = Field(default=None, max_length=500)
     acuity_calendar_id: int | None = None
     exam_1_id: int | None = None
     exam_1_fax_text: str | None = Field(default=None, max_length=2000)

@@ -249,6 +249,7 @@ def _create_cards(
             )
 
         first_name, last_name = split_patient_name(patient["full_name"] if patient else None)
+        details = parsed.details[patient_idx or 0]
 
         card = CCFpReferralBoard(
             fax_id=fax.id,
@@ -269,6 +270,7 @@ def _create_cards(
                     "physician_name": guess.provider["name"] if guess.provider else None,
                     "physician_fax_no": guess.fax_number,
                     "physician_email": guess.email,
+                    **details,
                 },
             ),
         )
