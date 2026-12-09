@@ -76,6 +76,34 @@ class SuperbillPrefillResponse(BaseModel):
     interpreting_physicians: list[SuperbillStaffOption]
 
 
+class PcpSearchResult(BaseModel):
+    """One NPI Registry match. Selecting it fills pcp_name (display_name),
+    pcp_npi and pcp_phone; pcp_practice stays manual."""
+
+    npi: str
+    kind: str  # "individual" | "organization"
+    display_name: str  # e.g. "Derek Lin, M.D." — the name to put in pcp_name
+    credential: str | None
+    specialty: str | None  # primary taxonomy, e.g. "Family Medicine"
+    phone: str | None  # practice-location phone, formatted "(972) 943-8440"
+    address: str | None  # practice location, e.g. "3032 Communications Pkwy, Plano, TX 75093"
+
+
+class PcpSearchResponse(BaseModel):
+    """
+    searched: a plain-English summary of what was sent to the registry, for
+      "No results for ..." messages.
+    truncated: more matches exist than were returned; ask for a fuller name
+      or a city.
+    message: a hint to show above the results (none, too many, ...), or null.
+    """
+
+    searched: str
+    results: list[PcpSearchResult]
+    truncated: bool
+    message: str | None
+
+
 class SuperbillSendResponse(BaseModel):
     invoice_number: str
     to_address: str

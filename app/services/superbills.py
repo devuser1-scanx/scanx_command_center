@@ -4,7 +4,7 @@ import logging
 import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from html import escape
+from html import escape, unescape
 from zoneinfo import ZoneInfo
 
 from email_validator import EmailNotValidError, validate_email
@@ -122,6 +122,66 @@ def format_dob(raw: str | None) -> str:
             continue
 
     return value
+
+
+# patients.physician_name is free text typed by the patient. These values mean
+# "no doctor" and are never used as a PCP name. Compared after _normalize_words.
+_PCP_PLACEHOLDERS = frozenset(
+    {
+        "none",
+        "na",
+        "n a",
+        "nil",
+        "null",
+        "no",
+        "unknown",
+        "not applicable",
+        "self",
+        "myself",
+        "my self",
+        "me",
+        "no doctor",
+        "no pcp",
+        "dont have",
+        "do not have",
+    }
+)
+_PCP_TEST_WORD = re.compile(r"\btest(?:er|ing)?\b", re.IGNORECASE)
+_PCP_NPI_SUFFIX = re.compile(r"\bNPI\b.*$", re.IGNORECASE)
+_PCP_PARENTHESES = re.compile(r"\([^)]*\)?")
+_PCP_NAME_MAX = 120  # SuperbillForm.pcp_name max_length
+
+
+def _normalize_words(value: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", value.lower()).split())
+
+
+def clean_pcp_name(raw: str | None, *, patient_name: str = "") -> str:
+    """A usable PCP name from patients.physician_name, or "" when it is blank or
+    junk: placeholders (None, N/A, my self, ...), test values, mostly-digit
+    values (a phone typed in the wrong field), or the patient's own name.
+    HTML entities are decoded and anything after "NPI" or in parentheses
+    (numbers, notes) is dropped."""
+    value = unescape(raw or "")
+    value = _PCP_NPI_SUFFIX.sub("", value)
+    value = _PCP_PARENTHESES.sub("", value)
+    value = " ".join(value.split()).strip(" ,;:-/")
+
+    letters = sum(ch.isalpha() for ch in value)
+    digits = sum(ch.isdigit() for ch in value)
+
+    if letters < 2 or digits >= letters:
+        return ""
+
+    normalized = _normalize_words(value)
+
+    if normalized in _PCP_PLACEHOLDERS or _PCP_TEST_WORD.search(value):
+        return ""
+
+    if patient_name and normalized == _normalize_words(patient_name):
+        return ""
+
+    return value[:_PCP_NAME_MAX].rstrip(" ,;:-/")
 
 
 def _staff_display_name(staff: ClinicalStaff) -> str:
@@ -255,15 +315,32 @@ def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> Superbill
     if intake is None or not (intake.dob or "").strip():
         warnings.append("No date of birth is on file. Enter it before sending.")
 
+    patient_name = build_patient_name(appointment)
+
+    # Only the name: intake has no practice, NPI or phone for the doctor, and
+    # the fax-portal provider data cannot yet be linked to an appointment.
+    pcp_name = clean_pcp_name(intake.physician_name if intake else None, patient_name=patient_name)
+    if pcp_name:
+        warnings.append(
+            "The primary care provider name is taken from the patient's intake form. "
+            "Confirm it is their PCP; use Search NPI Registry to fill the NPI and phone."
+        )
+    else:
+        warnings.append(
+            "No primary care provider is on file. Enter the PCP name and use "
+            "Search NPI Registry to fill the NPI and phone, or enter them manually."
+        )
+
     staff = list_active_clinical_staff(prod_db)
 
     form = SuperbillForm(
-        patient_name=build_patient_name(appointment),
+        patient_name=patient_name,
         date_of_birth=format_dob(intake.dob if intake else None),
         phone=format_phone(appointment.phone),
         email=(appointment.email or "").strip(),
         date_of_service=date_of_service,
         service_location=_service_location(clinic),
+        pcp_name=pcp_name,
         cpt_codes=", ".join(cpt_codes or []),
         modifier="-",
         description=exam_name,

@@ -48,6 +48,7 @@ from app.schemas.sms import (
     SmsPrefillResponse,
 )
 from app.schemas.superbills import (
+    PcpSearchResponse,
     SuperbillForm,
     SuperbillPrefillResponse,
     SuperbillSendResponse,
@@ -75,6 +76,9 @@ from app.services.patients import (
 )
 from app.services.pcp_form_links import (
     create_pcp_form_link_for_appointment,
+)
+from app.services.pcp_lookup import (
+    search_pcp,
 )
 from app.services.report_links import (
     create_report_link_for_appointment,
@@ -314,6 +318,23 @@ def get_superbill_prefill_route(
     current_user: CCUser = Depends(require_permission("patients.view")),
 ) -> SuperbillPrefillResponse:
     return get_superbill_prefill(prod_db, appointment_id=appointment_id)
+
+
+@router.get(
+    "/{appointment_id}/superbill/pcp-search",
+    response_model=PcpSearchResponse,
+)
+def search_superbill_pcp_route(
+    appointment_id: str,
+    name: str | None = Query(default=None, max_length=120),
+    npi: str | None = Query(default=None, max_length=20),
+    state: str | None = Query(default="TX", max_length=2),
+    city: str | None = Query(default=None, max_length=60),
+    current_user: CCUser = Depends(require_permission("patients.view")),
+) -> PcpSearchResponse:
+    # appointment_id only scopes the URL; the search sends provider names or
+    # an NPI to the public registry, never patient data.
+    return search_pcp(name=name, npi=npi, state=state, city=city)
 
 
 @router.post(
