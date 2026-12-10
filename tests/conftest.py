@@ -91,6 +91,7 @@ PERMISSIONS = [
     ("patients.mail", "patients", "Send Patient Emails"),
     ("patients.sms", "patients", "Send Patient SMS"),
     ("patients.image_invoice", "patients", "Send Ultrasound Image Invoice"),
+    ("patients.image_request", "patients", "Notify Sonographer To Send Images"),
     ("fax_portal.access", "fax_portal", "Access FAX Portal"),
 ]
 
@@ -108,6 +109,7 @@ MODULE_PERMISSIONS = {
         "patients.mail",
         "patients.sms",
         "patients.image_invoice",
+        "patients.image_request",
         "appointments.view",
         "appointments.update",
         "clinics.view",

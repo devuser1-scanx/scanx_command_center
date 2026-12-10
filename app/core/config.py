@@ -151,6 +151,14 @@ class Settings(BaseSettings):
     # refuses to start on a value outside 1-365.
     stripe_image_invoice_days_until_due: Annotated[int, Field(ge=1, le=365)] = 7
 
+    # scanx-notification-service: the "Notify sonographer to send images"
+    # button on a patient profile asks it to post its "Send Images to Patient"
+    # Google Chat card (the service owns the card and its "Images sent"
+    # button). Base URL only, e.g. https://<service>.run.app - it is also the
+    # audience of the Google-signed ID token sent with the request. Unset: the
+    # button answers 503.
+    notification_service_url: str | None = None
+
     # Acuity Scheduling
     acuity_user_id: str | None = None
     acuity_api_key: str | None = None

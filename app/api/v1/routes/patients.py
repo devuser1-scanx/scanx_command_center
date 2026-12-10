@@ -25,6 +25,7 @@ from app.schemas.fax import (
     SendFaxResponse,
 )
 from app.schemas.image_invoices import ImageInvoiceResponse
+from app.schemas.image_requests import ImageRequestResponse
 from app.schemas.mail import SendMailResponse
 from app.schemas.patients import (
     ManualCheckInResponse,
@@ -64,6 +65,7 @@ from app.services.image_invoices import (
     get_image_invoice_status,
     send_image_invoice,
 )
+from app.services.image_requests import request_sonographer_images
 from app.services.mail import (
     send_patient_mail,
 )
@@ -306,6 +308,33 @@ def send_image_invoice_route(
         ip_address=(request.client.host if request.client else None),
         user_agent=request.headers.get("user-agent"),
     )
+
+
+@router.post(
+    "/{appointment_id}/image-request",
+    response_model=ImageRequestResponse,
+)
+def request_sonographer_images_route(
+    appointment_id: str,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: CCUser = Depends(require_permission("patients.image_request")),
+) -> ImageRequestResponse:
+    """Notify sonographer to send images: the notification service posts its
+    "Send Images to Patient" card in Google Chat. 201 when a card was posted,
+    200 when an open card for the appointment already exists."""
+    result = request_sonographer_images(
+        db,
+        appointment_id=appointment_id,
+        actor=current_user,
+        ip_address=(request.client.host if request.client else None),
+        user_agent=request.headers.get("user-agent"),
+    )
+
+    response.status_code = 201 if result.status == "posted" else 200
+
+    return result
 
 
 @router.get(
