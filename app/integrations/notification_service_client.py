@@ -85,8 +85,10 @@ def request_images_card(appointment_id: str, requested_by: str | None) -> ImageR
     try:
         token = _fetch_id_token(base)
     except httpx.HTTPError as exc:
+        # Only the exception's class name is logged, never the credential.
         logger.warning(
-            "Could not get an ID token for the notification service: %s", type(exc).__name__
+            "Cloud Run metadata server unavailable for the notification service call: %s",
+            type(exc).__name__,
         )
 
         raise ImageRequestError(
