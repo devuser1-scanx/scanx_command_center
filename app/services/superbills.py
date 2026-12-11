@@ -38,6 +38,7 @@ from app.schemas.superbills import (
     SuperbillStaffOption,
 )
 from app.services.dashboard import build_patient_name
+from app.services.superbill_icd10 import suggest_icd10
 from app.services.superbill_pdf import (
     COMPANY_PHONE,
     LEGAL_NAME,
@@ -331,6 +332,13 @@ def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> Superbill
             "Search NPI Registry to fill the NPI and phone, or enter them manually."
         )
 
+    icd10 = suggest_icd10(
+        appointment.appointment_type,
+        intake.reason if intake else None,
+        intake.reason_other if intake else None,
+    )
+    warnings.append(icd10.warning)
+
     staff = list_active_clinical_staff(prod_db)
 
     form = SuperbillForm(
@@ -344,6 +352,8 @@ def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> Superbill
         cpt_codes=", ".join(cpt_codes or []),
         modifier="-",
         description=exam_name,
+        icd10_codes=icd10.codes,
+        diagnosis_description=icd10.description,
         total=total,
         amount_paid=total,
         payment_method=method,
