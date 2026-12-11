@@ -27,7 +27,7 @@ class SuperbillForm(BaseModel):
 
     service_location: str = Field(default="", max_length=_MEDIUM)
 
-    # Primary care provider (manual for now)
+    # Primary care provider (name from intake; NPI/phone via NPI Registry search)
     pcp_name: str = Field(default="", max_length=_SHORT)
     pcp_practice: str = Field(default="", max_length=_SHORT)
     pcp_npi: str = Field(default="", max_length=20)
@@ -38,7 +38,8 @@ class SuperbillForm(BaseModel):
     interpreting_physician: str = Field(default="", max_length=_SHORT)
     interpreting_physician_npi: str = Field(default="", max_length=20)
 
-    # Service line (one combined line)
+    # Service line (one combined line). ICD-10 codes and diagnosis description
+    # are suggested from the intake reason (app/services/superbill_icd10.py).
     cpt_codes: str = Field(default="", max_length=60)
     modifier: str = Field(default="-", max_length=20)
     description: str = Field(default="", max_length=_SHORT)
