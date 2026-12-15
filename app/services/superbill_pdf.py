@@ -9,7 +9,6 @@ from functools import lru_cache
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from PIL import Image, ImageChops
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
@@ -29,8 +28,10 @@ The output is deterministic (invariant=1): the same input always gives the
 same bytes, so the PDF that is emailed is exactly the one staff previewed.
 """
 
+# Keep this file small (now 900 x 248 px, margins trimmed). Memory use follows
+# pixel size, not file size: a 7339 px wide logo took ~400 MiB to process and
+# crashed the 512 MiB Cloud Run container.
 LOGO_PATH = Path(__file__).resolve().parents[2] / "assets" / "superbill" / "scanx-logo.png"
-LOGO_MAX_WIDTH_PX = 900
 
 # Company constants (confirmed by ScanX).
 LEGAL_NAME = "ScanX Health LLC"
@@ -108,38 +109,12 @@ def format_date(value: date | None) -> str:
 
 @lru_cache(maxsize=1)
 def _logo() -> ImageReader | None:
-    """The logo with its white margin trimmed and scaled down once per
-    process: the source PNG is 7339 px wide and would bloat every PDF."""
+    """The logo, read once per process."""
     try:
-        with Image.open(LOGO_PATH) as source:
-            image = source.convert("RGBA")
+        return ImageReader(io.BytesIO(LOGO_PATH.read_bytes()))
     except OSError:
         logger.exception("Superbill logo not found or unreadable at %s", LOGO_PATH)
         return None
-
-    flattened = Image.new("RGB", image.size, (255, 255, 255))
-    flattened.paste(image, mask=image.getchannel("A"))
-
-    background = Image.new("RGB", flattened.size, (255, 255, 255))
-    bbox = (
-        ImageChops.difference(flattened, background)
-        .convert("L")
-        .point(lambda value: 255 if value > 16 else 0)
-        .getbbox()
-    )
-
-    if bbox:
-        flattened = flattened.crop(bbox)
-
-    if flattened.width > LOGO_MAX_WIDTH_PX:
-        height = round(flattened.height * LOGO_MAX_WIDTH_PX / flattened.width)
-        flattened = flattened.resize((LOGO_MAX_WIDTH_PX, height), Image.LANCZOS)
-
-    buffer = io.BytesIO()
-    flattened.save(buffer, format="PNG", optimize=True)
-    buffer.seek(0)
-
-    return ImageReader(buffer)
 
 
 def _style(
