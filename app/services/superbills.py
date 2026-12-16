@@ -32,13 +32,16 @@ from app.repositories.superbills import (
     list_active_clinical_staff,
 )
 from app.schemas.superbills import (
+    Icd10OptionResponse,
+    Icd10OptionsResponse,
     SuperbillForm,
     SuperbillPrefillResponse,
     SuperbillSendResponse,
     SuperbillStaffOption,
 )
 from app.services.dashboard import build_patient_name
-from app.services.superbill_icd10 import suggest_icd10
+from app.services.superbill_icd10 import clean_text, suggest_icd10
+from app.services.superbill_icd10_options import find_icd10_options
 from app.services.superbill_pdf import (
     COMPANY_PHONE,
     LEGAL_NAME,
@@ -368,6 +371,27 @@ def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> Superbill
         warnings=warnings,
         sonographers=_staff_options(staff, SONOGRAPHER_ROLES),
         interpreting_physicians=_staff_options(staff, INTERPRETING_ROLES),
+    )
+
+
+def get_superbill_icd10_options(prod_db: Session, *, appointment_id: str) -> Icd10OptionsResponse:
+    appointment = _get_appointment_or_404(prod_db, appointment_id)
+    intake = get_patient_intake(prod_db, appointment_id)
+    reason = intake.reason if intake else None
+    reason_other = intake.reason_other if intake else None
+    found = find_icd10_options(appointment.appointment_type, reason, reason_other)
+
+    return Icd10OptionsResponse(
+        exam_type=clean_text(appointment.appointment_type),
+        reason=clean_text(reason),
+        reason_other=clean_text(reason_other),
+        options=[
+            Icd10OptionResponse(
+                code=option.code, description=option.description, suggested=option.suggested
+            )
+            for option in found.options
+        ],
+        message=found.message,
     )
 
 
