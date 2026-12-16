@@ -105,6 +105,26 @@ class PcpSearchResponse(BaseModel):
     message: str | None
 
 
+class Icd10OptionResponse(BaseModel):
+    code: str  # "R14.0"
+    description: str  # "Abdominal distension (gaseous)"
+    suggested: bool  # fits the patient's reason; these come first
+
+
+class Icd10OptionsResponse(BaseModel):
+    """The exam's short list of ICD-10 codes. Codes outside it are allowed.
+
+    reason / reason_other: what the patient chose and typed, to show above
+      the list. message: a hint to show above the list, or null.
+    """
+
+    exam_type: str
+    reason: str
+    reason_other: str
+    options: list[Icd10OptionResponse]
+    message: str | None
+
+
 class SuperbillSendResponse(BaseModel):
     invoice_number: str
     to_address: str

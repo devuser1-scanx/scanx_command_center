@@ -49,6 +49,7 @@ from app.schemas.sms import (
     SmsPrefillResponse,
 )
 from app.schemas.superbills import (
+    Icd10OptionsResponse,
     PcpSearchResponse,
     SuperbillForm,
     SuperbillPrefillResponse,
@@ -96,6 +97,7 @@ from app.services.sms import (
     send_patient_sms,
 )
 from app.services.superbills import (
+    get_superbill_icd10_options,
     get_superbill_prefill,
     render_superbill_preview,
     send_superbill,
@@ -364,6 +366,18 @@ def search_superbill_pcp_route(
     # appointment_id only scopes the URL; the search sends provider names or
     # an NPI to the public registry, never patient data.
     return search_pcp(name=name, npi=npi, state=state, city=city)
+
+
+@router.get(
+    "/{appointment_id}/superbill/icd10-options",
+    response_model=Icd10OptionsResponse,
+)
+def get_superbill_icd10_options_route(
+    appointment_id: str,
+    prod_db: Session = Depends(get_prod_db),
+    current_user: CCUser = Depends(require_permission("patients.view")),
+) -> Icd10OptionsResponse:
+    return get_superbill_icd10_options(prod_db, appointment_id=appointment_id)
 
 
 @router.post(
