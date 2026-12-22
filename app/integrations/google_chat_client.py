@@ -219,20 +219,33 @@ def _button_list(
 FIBROSCAN_EXAM_TYPE = "FibroScan / Liver Elastography"
 
 
+def fibroscan_report_file_name(
+    *,
+    exam_type: str | None,
+    first_name: str | None,
+    last_name: str | None,
+    appointment_id: str,
+) -> str | None:
+    """
+    FibroScan / Liver Elastography exams get a "Report File Name":
+    FIRSTNAME_LASTNAME_APPOINTMENTID, with the names upper-cased. Shared by the
+    check-in message and the patient profile so both always show the same value.
+    """
+    if not exam_type or FIBROSCAN_EXAM_TYPE not in exam_type:
+        return None
+
+    return f"{(first_name or '').upper()}_{(last_name or '').upper()}_{appointment_id}"
+
+
 def _fibroscan_report_file_name(
     data: PatientCheckedInCardData,
 ) -> str | None:
-    """
-    FibroScan / Liver Elastography exams get a "Report File Name" line:
-    FIRSTNAME_LASTNAME_APPOINTMENTID, with the names upper-cased.
-    """
-    if not data.exam_type or FIBROSCAN_EXAM_TYPE not in data.exam_type:
-        return None
-
-    first_name = (data.first_name or "").upper()
-    last_name = (data.last_name or "").upper()
-
-    return f"{first_name}_{last_name}_{data.appointment_id}"
+    return fibroscan_report_file_name(
+        exam_type=data.exam_type,
+        first_name=data.first_name,
+        last_name=data.last_name,
+        appointment_id=data.appointment_id,
+    )
 
 
 def _form_status_html(

@@ -34,6 +34,8 @@ class VisitSummary(BaseModel):
     price: float | None
     amount_paid: float | None
     paid: bool | None
+    report_file_name: str | None = None
+    """FIRSTNAME_LASTNAME_APPOINTMENTID; only for FibroScan / Liver Elastography."""
 
 
 class PatientIntake(BaseModel):

@@ -5,6 +5,7 @@ from datetime import date
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.integrations.google_chat_client import fibroscan_report_file_name
 from app.models.production import Appointment
 from app.repositories.dashboard import list_clinics
 from app.repositories.patients import (
@@ -78,6 +79,12 @@ def _build_visit_summary(
             float(appointment.amount_paid) if appointment.amount_paid is not None else None
         ),
         paid=appointment.paid,
+        report_file_name=fibroscan_report_file_name(
+            exam_type=appointment.appointment_type or appointment.category,
+            first_name=appointment.first_name,
+            last_name=appointment.last_name,
+            appointment_id=appointment.appointment_id,
+        ),
     )
 
 
