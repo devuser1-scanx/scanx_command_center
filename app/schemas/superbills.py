@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -10,13 +11,33 @@ from pydantic import BaseModel, Field
 _SHORT = 120
 _MEDIUM = 200
 
+# "superbill": for patients with a doctor or a doctor's order.
+# "itemized_receipt": for patients without one; a shorter document that leaves
+# out the billing fields (see ITEMIZED_RECEIPT_EXCLUDED_FIELDS).
+DocumentType = Literal["superbill", "itemized_receipt"]
+
+# Form fields that are never printed on an itemized receipt, even when sent.
+ITEMIZED_RECEIPT_EXCLUDED_FIELDS = (
+    "date_of_birth",
+    "pcp_name",
+    "pcp_practice",
+    "pcp_npi",
+    "pcp_phone",
+    "interpreting_physician_npi",
+    "cpt_codes",
+    "modifier",
+    "icd10_codes",
+)
+
 
 class SuperbillForm(BaseModel):
-    """Every value printed on the superbill. All of it is editable by staff;
-    the prefill endpoint only suggests values. The invoice number is not here
-    because it is not editable: the server always derives it from the
-    appointment id.
+    """Every value printed on the superbill or itemized receipt. All of it is
+    editable by staff; the prefill endpoint only suggests values. The invoice
+    number is not here because it is not editable: the server always derives
+    it from the appointment id.
     """
+
+    document_type: DocumentType = "superbill"
 
     # Patient
     patient_name: str = Field(min_length=1, max_length=_SHORT)
@@ -61,14 +82,16 @@ class SuperbillStaffOption(BaseModel):
 
 
 class SuperbillPrefillResponse(BaseModel):
-    """Suggested values for the Send Superbill form.
+    """Suggested values for the Send Superbill / Send Itemized Receipt form.
 
     warnings: things staff should check before generating (unpaid, $0, no
     payment record, no CPT mapping, unknown payment method, ...). None of them
-    blocks the superbill.
+    blocks sending. For an itemized receipt, warnings about fields it leaves
+    out are not given and those fields are blank.
     """
 
     appointment_id: str
+    document_type: DocumentType
     invoice_number: str
     payment_mode: str | None
     form: SuperbillForm
@@ -126,6 +149,7 @@ class Icd10OptionsResponse(BaseModel):
 
 
 class SuperbillSendResponse(BaseModel):
+    document_type: DocumentType
     invoice_number: str
     to_address: str
     gmail_message_id: str

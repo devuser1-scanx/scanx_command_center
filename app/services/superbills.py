@@ -32,6 +32,8 @@ from app.repositories.superbills import (
     list_active_clinical_staff,
 )
 from app.schemas.superbills import (
+    ITEMIZED_RECEIPT_EXCLUDED_FIELDS,
+    DocumentType,
     Icd10OptionResponse,
     Icd10OptionsResponse,
     SuperbillForm,
@@ -62,6 +64,12 @@ PAYMENT_METHODS = {
     "card": "CREDIT CARD",
     "cash": "CASH",
     "paid (no record)": "CASH",
+}
+
+
+DOCUMENT_LABELS: dict[str, str] = {
+    "superbill": "superbill",
+    "itemized_receipt": "itemized receipt",
 }
 
 
@@ -230,11 +238,13 @@ def _payment_prefill(
     date_of_service: date,
     tz: ZoneInfo,
     warnings: list[str],
+    label: str,
 ) -> tuple[Decimal, str, date]:
     """Total (also used as Amount Paid), payment method and date paid.
 
     One rule for now: Total = Amount Paid = final_price. Nothing is blocked;
-    anything unusual becomes a warning and staff edit the values.
+    anything unusual becomes a warning and staff edit the values. label names
+    the document in warnings ("superbill", "itemized receipt").
     """
     fallback_price = Decimal(str(appointment.price)) if appointment.price is not None else None
 
@@ -254,12 +264,12 @@ def _payment_prefill(
 
     if mode.lower() == "unpaid":
         warnings.append(
-            "This appointment is marked as unpaid. Verify the payment before sending a superbill."
+            f"This appointment is marked as unpaid. Verify the payment before sending {_a(label)}."
         )
     elif total == 0:
         warnings.append(
             f"This appointment had no charge ($0.00, payment mode: {mode or 'blank'}). "
-            "Verify the amount before sending a superbill."
+            f"Verify the amount before sending {_a(label)}."
         )
 
     method = PAYMENT_METHODS.get(mode.lower(), "")
@@ -280,7 +290,30 @@ def _payment_prefill(
     return total, method, date_paid
 
 
-def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> SuperbillPrefillResponse:
+def _a(label: str) -> str:
+    return f"an {label}" if label[:1] in "aeiou" else f"a {label}"
+
+
+def _receipt_diagnosis_warning(description: str, reason: str | None) -> str:
+    chosen = clean_text(reason)
+    if description:
+        return (
+            f"The diagnosis description is suggested from the patient's reason for the exam "
+            f'("{chosen}"). Confirm it.'
+        )
+    return "No diagnosis description could be suggested. Enter it if needed."
+
+
+def get_superbill_prefill(
+    prod_db: Session,
+    *,
+    appointment_id: str,
+    document_type: DocumentType = "superbill",
+) -> SuperbillPrefillResponse:
+    """Suggested values for either document. For an itemized receipt the
+    fields it leaves out are blank and get no warnings."""
+    receipt = document_type == "itemized_receipt"
+    label = DOCUMENT_LABELS[document_type]
     appointment = _get_appointment_or_404(prod_db, appointment_id)
     clinic = get_clinic(prod_db, appointment.clinic_id) if appointment.clinic_id else None
     intake = get_patient_intake(prod_db, appointment_id)
@@ -298,10 +331,12 @@ def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> Superbill
 
     if exam_name:
         cpt_codes = get_cpt_codes_for_appointment_type(prod_db, appointment.appointment_type or "")
+    elif receipt:
+        warnings.append("The appointment has no exam type; enter the exam description.")
     else:
         warnings.append("The appointment has no exam type; enter the CPT codes and description.")
 
-    if exam_name and not cpt_codes:
+    if exam_name and not cpt_codes and not receipt:
         warnings.append(f'No CPT code is set up for "{exam_name}". Enter the CPT codes manually.')
 
     payment = get_payment_info(prod_db, appointment_id)
@@ -311,12 +346,13 @@ def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> Superbill
         date_of_service=date_of_service,
         tz=tz,
         warnings=warnings,
+        label=label,
     )
 
     if not (appointment.email or "").strip():
         warnings.append("The appointment has no email address. Enter the patient's email to send.")
 
-    if intake is None or not (intake.dob or "").strip():
+    if not receipt and (intake is None or not (intake.dob or "").strip()):
         warnings.append("No date of birth is on file. Enter it before sending.")
 
     patient_name = build_patient_name(appointment)
@@ -324,12 +360,13 @@ def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> Superbill
     # Only the name: intake has no practice, NPI or phone for the doctor, and
     # the fax-portal provider data cannot yet be linked to an appointment.
     pcp_name = clean_pcp_name(intake.physician_name if intake else None, patient_name=patient_name)
-    if pcp_name:
+    # The itemized receipt has no primary care provider, so no PCP warning.
+    if not receipt and pcp_name:
         warnings.append(
             "The primary care provider name is taken from the patient's intake form. "
             "Confirm it is their PCP; use Search NPI Registry to fill the NPI and phone."
         )
-    else:
+    elif not receipt:
         warnings.append(
             "No primary care provider is on file. Enter the PCP name and use "
             "Search NPI Registry to fill the NPI and phone, or enter them manually."
@@ -340,7 +377,12 @@ def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> Superbill
         intake.reason if intake else None,
         intake.reason_other if intake else None,
     )
-    warnings.append(icd10.warning)
+    if receipt:
+        warnings.append(
+            _receipt_diagnosis_warning(icd10.description, intake.reason if intake else None)
+        )
+    else:
+        warnings.append(icd10.warning)
 
     staff = list_active_clinical_staff(prod_db)
 
@@ -362,9 +404,12 @@ def get_superbill_prefill(prod_db: Session, *, appointment_id: str) -> Superbill
         payment_method=method,
         date_paid=date_paid,
     )
+    if receipt:
+        form = _for_receipt(form)
 
     return SuperbillPrefillResponse(
         appointment_id=appointment.appointment_id,
+        document_type=document_type,
         invoice_number=build_invoice_number(appointment.appointment_id),
         payment_mode=payment.payment_mode if payment else None,
         form=form,
@@ -395,8 +440,23 @@ def get_superbill_icd10_options(prod_db: Session, *, appointment_id: str) -> Icd
     )
 
 
+def _for_receipt(form: SuperbillForm) -> SuperbillForm:
+    """The form as an itemized receipt: the fields it leaves out are blanked,
+    so they are never printed whatever the client sent."""
+    return form.model_copy(
+        update={
+            "document_type": "itemized_receipt",
+            **{field: "" for field in ITEMIZED_RECEIPT_EXCLUDED_FIELDS},
+        }
+    )
+
+
 def _pdf_data(invoice_number: str, form: SuperbillForm) -> SuperbillPdfData:
+    if form.document_type == "itemized_receipt":
+        form = _for_receipt(form)
+
     return SuperbillPdfData(
+        document_type=form.document_type,
         invoice_number=invoice_number,
         patient_name=form.patient_name,
         date_of_birth=form.date_of_birth,
@@ -422,7 +482,9 @@ def _pdf_data(invoice_number: str, form: SuperbillForm) -> SuperbillPdfData:
     )
 
 
-def superbill_filename(invoice_number: str) -> str:
+def superbill_filename(invoice_number: str, document_type: DocumentType = "superbill") -> str:
+    if document_type == "itemized_receipt":
+        return f"ScanX-Itemized-Receipt-{invoice_number}.pdf"
     return f"ScanX-Superbill-{invoice_number}.pdf"
 
 
@@ -436,16 +498,19 @@ def render_superbill_preview(
     appointment = _get_appointment_or_404(prod_db, appointment_id)
     invoice_number = build_invoice_number(appointment.appointment_id)
 
-    return superbill_filename(invoice_number), render_superbill_pdf(_pdf_data(invoice_number, form))
+    return (
+        superbill_filename(invoice_number, form.document_type),
+        render_superbill_pdf(_pdf_data(invoice_number, form)),
+    )
 
 
-def _validated_recipient(raw_email: str) -> str:
+def _validated_recipient(raw_email: str, label: str) -> str:
     candidate = raw_email.strip()
 
     if not candidate:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Enter the patient's email address to send the superbill.",
+            detail=f"Enter the patient's email address to send the {label}.",
         )
 
     try:
@@ -462,20 +527,24 @@ def _greeting_name(patient_name: str) -> str:
     return parts[0] if parts else "there"
 
 
-def build_email_subject(invoice_number: str) -> str:
-    return f"Your ScanX Health Superbill – Invoice {invoice_number}"
+def build_email_subject(invoice_number: str, document_type: DocumentType = "superbill") -> str:
+    title = "Itemized Receipt" if document_type == "itemized_receipt" else "Superbill"
+    return f"Your ScanX Health {title} – Invoice {invoice_number}"
 
 
-def build_email_body(*, first_name: str, date_of_service: date) -> str:
+def build_email_body(
+    *, first_name: str, date_of_service: date, document_type: DocumentType = "superbill"
+) -> str:
     service_day = f"{date_of_service:%B} {date_of_service.day}, {date_of_service.year}"
+    document = DOCUMENT_LABELS[document_type]
 
     paragraphs = [
         f"Hi {escape(first_name)},",
-        "Thank you for choosing ScanX Health. Attached is your superbill (paid invoice) "
+        f"Thank you for choosing ScanX Health. Attached is your {document} (paid invoice) "
         f"for your exam on {escape(service_day)}.",
         "ScanX Health LLC is an out-of-network provider and has not submitted a claim on "
         "your behalf.",
-        "If any detail on the superbill looks incorrect, just reply to this email or call "
+        f"If any detail on the {document} looks incorrect, just reply to this email or call "
         f"us at {COMPANY_PHONE} and we'll send a corrected copy.",
         f"Thank you,<br>{LEGAL_NAME}<br>{COMPANY_PHONE} &middot; {WEBSITE}",
     ]
@@ -495,7 +564,8 @@ def send_superbill(
     nothing is stored yet; the sent email in the Gmail mailbox is the record.
     """
     appointment = _get_appointment_or_404(prod_db, appointment_id)
-    recipient = _validated_recipient(form.email)
+    document_type = form.document_type
+    recipient = _validated_recipient(form.email, DOCUMENT_LABELS[document_type])
     invoice_number = build_invoice_number(appointment.appointment_id)
 
     pdf = render_superbill_pdf(_pdf_data(invoice_number, form))
@@ -505,14 +575,15 @@ def send_superbill(
             to=[recipient],
             cc=[],
             bcc=[],
-            subject=build_email_subject(invoice_number),
+            subject=build_email_subject(invoice_number, document_type),
             html_body=build_email_body(
                 first_name=_greeting_name(form.patient_name),
                 date_of_service=form.date_of_service,
+                document_type=document_type,
             ),
             attachments=[
                 FaxAttachment(
-                    filename=superbill_filename(invoice_number),
+                    filename=superbill_filename(invoice_number, document_type),
                     content=pdf,
                     content_type="application/pdf",
                 )
@@ -530,7 +601,8 @@ def send_superbill(
         ) from exc
 
     logger.info(
-        "Superbill %s sent (appointment_id=%s, user_id=%s, gmail_message_id=%s)",
+        "%s %s sent (appointment_id=%s, user_id=%s, gmail_message_id=%s)",
+        DOCUMENT_LABELS[document_type].capitalize(),
         invoice_number,
         appointment_id,
         actor.id,
@@ -538,6 +610,7 @@ def send_superbill(
     )
 
     return SuperbillSendResponse(
+        document_type=document_type,
         invoice_number=invoice_number,
         to_address=recipient,
         gmail_message_id=gmail_message_id,

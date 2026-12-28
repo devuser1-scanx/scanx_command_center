@@ -49,6 +49,7 @@ from app.schemas.sms import (
     SmsPrefillResponse,
 )
 from app.schemas.superbills import (
+    DocumentType,
     Icd10OptionsResponse,
     PcpSearchResponse,
     SuperbillForm,
@@ -345,10 +346,13 @@ def request_sonographer_images_route(
 )
 def get_superbill_prefill_route(
     appointment_id: str,
+    document_type: DocumentType = Query(default="superbill"),
     prod_db: Session = Depends(get_prod_db),
     current_user: CCUser = Depends(require_permission("patients.view")),
 ) -> SuperbillPrefillResponse:
-    return get_superbill_prefill(prod_db, appointment_id=appointment_id)
+    return get_superbill_prefill(
+        prod_db, appointment_id=appointment_id, document_type=document_type
+    )
 
 
 @router.get(

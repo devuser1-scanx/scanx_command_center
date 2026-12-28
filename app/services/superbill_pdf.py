@@ -98,6 +98,15 @@ class SuperbillPdfData:
     payment_method: str
     date_paid: date | None
 
+    # "superbill" or "itemized_receipt". The receipt leaves out the tax ID,
+    # organization NPI, date of birth, primary care provider, interpreting
+    # physician NPI, CPT codes, modifier and ICD-10 codes.
+    document_type: str = "superbill"
+
+    @property
+    def is_receipt(self) -> bool:
+        return self.document_type == "itemized_receipt"
+
 
 def format_money(amount: Decimal) -> str:
     return f"${amount:,.2f}"
@@ -186,13 +195,18 @@ def _draw_header(canvas: Canvas, data: SuperbillPdfData) -> None:
     canvas.setFillColor(INK)
     canvas.drawCentredString(LEFT + 4 + logo_width / 2, tagline_y, TAGLINE)
 
+    if data.is_receipt:
+        title, subtitle = "ITEMIZED RECEIPT", "PAID INVOICE"
+    else:
+        title, subtitle = "SUPERBILL / PAID INVOICE", "FOR OUT-OF-NETWORK INSURANCE REIMBURSEMENT"
+
     canvas.setFont(FONT_BOLD, 15)
     canvas.setFillColor(BRAND_BROWN)
-    canvas.drawRightString(RIGHT, top - 62, "SUPERBILL / PAID INVOICE")
+    canvas.drawRightString(RIGHT, top - 62, title)
 
     canvas.setFont(FONT, 7)
     canvas.setFillColor(LABEL_GRAY)
-    canvas.drawRightString(RIGHT, top - 77, "FOR OUT-OF-NETWORK INSURANCE REIMBURSEMENT")
+    canvas.drawRightString(RIGHT, top - 77, subtitle)
 
     canvas.setFont(FONT, 11.5)
     canvas.setFillColor(INK)
@@ -213,14 +227,24 @@ def _draw_parties(canvas: Canvas, data: SuperbillPdfData) -> float:
     canvas.drawString(LEFT, top - 11, "Provider Information")
     canvas.drawString(MID, top - 11, "Patient Information")
 
+    provider_rows = [("Legal Name:", LEGAL_NAME)]
+    if not data.is_receipt:
+        provider_rows += [
+            ("Tax ID (EIN):", TAX_ID),
+            ("Billing / Organization NPI (Type 2):", ORGANIZATION_NPI),
+        ]
+    provider_rows += [("Phone:", COMPANY_PHONE), ("Website:", WEBSITE)]
+
+    patient_rows = [("Patient Name", data.patient_name)]
+    if not data.is_receipt:
+        patient_rows.append(("Date of Birth", data.date_of_birth))
+    patient_rows += [
+        ("Phone Number", data.phone),
+        ("Date of Service", format_date(data.date_of_service)),
+    ]
+
     y = top - 22
-    for label, value in (
-        ("Legal Name:", LEGAL_NAME),
-        ("Tax ID (EIN):", TAX_ID),
-        ("Billing / Organization NPI (Type 2):", ORGANIZATION_NPI),
-        ("Phone:", COMPANY_PHONE),
-        ("Website:", WEBSITE),
-    ):
+    for label, value in provider_rows:
         y = (
             _draw_paragraph(canvas, _labelled(label, value), ROW_STYLE, LEFT, y, MID - LEFT - 12)
             - 4
@@ -229,12 +253,7 @@ def _draw_parties(canvas: Canvas, data: SuperbillPdfData) -> float:
 
     value_x = MID + 82
     y = top - 22
-    for label, value in (
-        ("Patient Name", data.patient_name),
-        ("Date of Birth", data.date_of_birth),
-        ("Phone Number", data.phone),
-        ("Date of Service", format_date(data.date_of_service)),
-    ):
+    for label, value in patient_rows:
         canvas.setFont(FONT_BOLD, 9)
         canvas.setFillColor(LABEL_GRAY)
         canvas.drawString(MID, y - 9, label)
@@ -270,7 +289,36 @@ def _draw_location(canvas: Canvas, data: SuperbillPdfData, top: float) -> float:
     return bottom
 
 
+def _draw_receipt_care_team(canvas: Canvas, data: SuperbillPdfData, top: float) -> float:
+    """The itemized receipt has no primary care provider: only who performed
+    and read the exam, side by side."""
+    right_x = MID - 20
+    left_bottom = _draw_paragraph(
+        canvas,
+        _labelled("Exam Performed By:", data.exam_performed_by),
+        ROW_STYLE,
+        LEFT,
+        top - 16,
+        right_x - LEFT - 14,
+    )
+    right_bottom = _draw_paragraph(
+        canvas,
+        _labelled("Interpreting Physician:", data.interpreting_physician),
+        ROW_STYLE,
+        right_x,
+        top - 16,
+        RIGHT - right_x,
+    )
+
+    bottom = min(left_bottom, right_bottom) - 11
+    _rule(canvas, bottom)
+    return bottom
+
+
 def _draw_care_team(canvas: Canvas, data: SuperbillPdfData, top: float) -> float:
+    if data.is_receipt:
+        return _draw_receipt_care_team(canvas, data, top)
+
     canvas.setFont(FONT_BOLD, 11)
     canvas.setFillColor(INK)
     canvas.drawString(LEFT, top - 22, "PRIMARY CARE PROVIDER")
@@ -305,31 +353,42 @@ def _draw_care_team(canvas: Canvas, data: SuperbillPdfData, top: float) -> float
 
 
 def _draw_service_table(canvas: Canvas, data: SuperbillPdfData, top: float) -> float:
-    headers = [
-        "CPT CODE",
-        "MODIFIER",
-        "DESCRIPTION",
-        "ICD-10",
-        "DIAGNOSIS DESCRIPTION",
-        "SERVICE DATE",
-        "CHARGE",
-    ]
-    values = [
-        data.cpt_codes,
-        data.modifier,
-        data.description,
-        data.icd10_codes,
-        data.diagnosis_description,
-        format_date(data.date_of_service),
-        format_money(data.total),
-    ]
+    if data.is_receipt:
+        headers = ["DESCRIPTION", "DIAGNOSIS DESCRIPTION", "SERVICE DATE", "CHARGE"]
+        values = [
+            data.description,
+            data.diagnosis_description,
+            format_date(data.date_of_service),
+            format_money(data.total),
+        ]
+        widths = [164, 185, 66, 64]
+    else:
+        headers = [
+            "CPT CODE",
+            "MODIFIER",
+            "DESCRIPTION",
+            "ICD-10",
+            "DIAGNOSIS DESCRIPTION",
+            "SERVICE DATE",
+            "CHARGE",
+        ]
+        values = [
+            data.cpt_codes,
+            data.modifier,
+            data.description,
+            data.icd10_codes,
+            data.diagnosis_description,
+            format_date(data.date_of_service),
+            format_money(data.total),
+        ]
+        widths = [62, 52, 92, 56, 102, 62, 53]
 
     table = Table(
         [
             [Paragraph(escape(header), HEAD_STYLE) for header in headers],
             [Paragraph(_text(value), CELL_STYLE) for value in values],
         ],
-        colWidths=[62, 52, 92, 56, 102, 62, 53],
+        colWidths=widths,
     )
     table.setStyle(
         TableStyle(
@@ -452,9 +511,13 @@ def _draw_footer(canvas: Canvas) -> None:
 def render_superbill_pdf(data: SuperbillPdfData) -> bytes:
     buffer = io.BytesIO()
     canvas = Canvas(buffer, pagesize=A4, invariant=1, pageCompression=1)
-    canvas.setTitle(f"Superbill {data.invoice_number}")
     canvas.setAuthor(LEGAL_NAME)
-    canvas.setSubject("Superbill / paid invoice for out-of-network insurance reimbursement")
+    if data.is_receipt:
+        canvas.setTitle(f"Itemized Receipt {data.invoice_number}")
+        canvas.setSubject("Itemized receipt / paid invoice")
+    else:
+        canvas.setTitle(f"Superbill {data.invoice_number}")
+        canvas.setSubject("Superbill / paid invoice for out-of-network insurance reimbursement")
 
     _draw_header(canvas, data)
     y = _draw_parties(canvas, data)
